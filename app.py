@@ -242,16 +242,33 @@ def analyze_market(market):
     }
 
 with st.sidebar:
-    st.header("Filtros")
-    exchange_filter = st.multiselect(
-        "Corretora", ["Bitget", "Hyperliquid"],
-        default=["Bitget", "Hyperliquid"]
+    st.markdown("### VEXA PARTNERS")
+    st.markdown(
+        """
+        <div style="
+            background:#1B1B1B;
+            border:1px solid #3A3214;
+            border-radius:10px;
+            padding:18px 12px;
+            text-align:center;
+            min-height:230px;
+            display:flex;
+            flex-direction:column;
+            justify-content:center;
+        ">
+          <div style="color:#F5C518;font-size:12px;font-weight:700;letter-spacing:1px;">
+            ESPAÇO PUBLICITÁRIO
+          </div>
+          <div style="color:#B7B7B7;font-size:13px;margin-top:12px;">
+            Área reservada para parceiros e anúncios.
+          </div>
+          <div style="color:#777;font-size:11px;margin-top:18px;">
+            PUBLICIDADE
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True
     )
-    direction_filter = st.multiselect(
-        "Direção", ["LONG", "SHORT", "AGUARDAR"],
-        default=["LONG", "SHORT", "AGUARDAR"]
-    )
-    min_score = st.slider("Pontuação mínima", 0, 100, 0, 5)
     st.caption("Dados públicos | Sem execução automática")
 
 if st.button("🔄 Atualizar scanner", type="primary"):
@@ -303,6 +320,21 @@ try:
     c3.metric("SHORT", shorts)
     c4.metric("PRÉ-OPORTUNIDADES", pre)
     c5.metric("FALHAS", len(errors))
+
+    with st.expander("⚙️ FILTROS AVANÇADOS", expanded=False):
+        filter_col1, filter_col2, filter_col3 = st.columns(3)
+        with filter_col1:
+            exchange_filter = st.multiselect(
+                "Corretora", ["Bitget", "Hyperliquid"],
+                default=["Bitget", "Hyperliquid"]
+            )
+        with filter_col2:
+            direction_filter = st.multiselect(
+                "Direção", ["LONG", "SHORT", "AGUARDAR"],
+                default=["LONG", "SHORT", "AGUARDAR"]
+            )
+        with filter_col3:
+            min_score = st.slider("Pontuação mínima", 0, 100, 0, 5)
 
     view = df[
         df["exchange"].isin(exchange_filter)
