@@ -132,7 +132,7 @@ def get_candles(market):
         r = requests.get(
             f"{BASE_BG}/api/v2/mix/market/candles",
             params={"symbol": market["symbol"], "productType": "USDT-FUTURES",
-                    "granularity": "15m", "limit": str(CANDLE_LIMIT)},
+                    "granularity": {"5m": "5m", "15m": "15m", "1h": "1H", "4h": "4H", "1d": "1D"}[chart_timeframe], "limit": str(CANDLE_LIMIT)},
             headers=HEADERS, timeout=20
         )
         r.raise_for_status()
@@ -159,13 +159,29 @@ def get_candles(market):
     return df
 
 @st.cache_data(ttl=300, show_spinner=False)
-def get_chart_candles(exchange, symbol, anchor_ms=None, bars_before=96, bars_after=48):
-    """Fetch closed 15m candles; historical charts are centered on the signal candle."""
-    interval_ms = 15 * 60 * 1000
+def get_chart_candles(exchange, symbol, chart_timeframe="15m", anchor_ms=None,
+                      bars_before=None, bars_after=None):
+    """Fetch closed candles at the selected timeframe, preserving signal timestamp."""
+    timeframe_ms = {
+        "5m": 5 * 60 * 1000,
+        "15m": 15 * 60 * 1000,
+        "1h": 60 * 60 * 1000,
+        "4h": 4 * 60 * 60 * 1000,
+        "1d": 24 * 60 * 60 * 1000,
+    }
+    if chart_timeframe not in timeframe_ms:
+        raise ValueError(f"Timeframe não suportado: {chart_timeframe}")
+
+    interval_ms = timeframe_ms[chart_timeframe]
+    default_before = {"5m": 144, "15m": 96, "1h": 72, "4h": 60, "1d": 45}
+    default_after = {"5m": 48, "15m": 48, "1h": 36, "4h": 30, "1d": 20}
+    bars_before = default_before[chart_timeframe] if bars_before is None else bars_before
+    bars_after = default_after[chart_timeframe] if bars_after is None else bars_after
+
     now_ms = int(time.time() * 1000)
     if anchor_ms is None:
         end_ms = now_ms
-        start_ms = end_ms - 240 * interval_ms
+        start_ms = end_ms - (default_before[chart_timeframe] + default_after[chart_timeframe]) * interval_ms
     else:
         start_ms = max(0, int(anchor_ms) - bars_before * interval_ms)
         end_ms = min(now_ms, int(anchor_ms) + bars_after * interval_ms)
@@ -175,7 +191,7 @@ def get_chart_candles(exchange, symbol, anchor_ms=None, bars_before=96, bars_aft
             "type": "candleSnapshot",
             "req": {
                 "coin": symbol,
-                "interval": TIMEFRAME,
+                "interval": chart_timeframe,
                 "startTime": start_ms,
                 "endTime": end_ms,
             },
@@ -630,6 +646,12 @@ try:
     pre = int((df["opportunity_status"] == "PRÉ-OPORTUNIDADE").sum())
 
     st.markdown("## VEXA — MARKET CHARTS")
+    market_chart_timeframe = st.segmented_control(
+        "Período dos gráficos de mercado",
+        options=["5m", "15m", "1h", "4h", "1d"],
+        default="15m",
+        key="vexa_market_chart_timeframe",
+    )
     market_chart_col1, market_chart_col2 = st.columns(2)
     for chart_col, chart_symbol, chart_label in (
         (market_chart_col1, "BTCUSDT", "BTC / USDT"),
@@ -638,10 +660,10 @@ try:
         with chart_col:
             try:
                 market_candles = get_chart_candles(
-                    "Bitget", chart_symbol, anchor_ms=None
+                    "Bitget", chart_symbol, chart_timeframe=market_chart_timeframe, anchor_ms=None
                 )
                 render_candlestick_chart(
-                    market_candles, f"{chart_label} | 15M", height=300
+                    market_candles, f"{chart_label} | {market_chart_timeframe.upper()}", height=300
                 )
             except Exception as chart_error:
                 st.caption(f"{chart_label}: gráfico indisponível ({chart_error})")
@@ -752,6 +774,12 @@ try:
                 )
 
                 st.markdown("### Visualizar gráfico de uma oportunidade histórica")
+                history_chart_timeframe = st.segmented_control(
+                    "Período do gráfico histórico",
+                    options=["5m", "15m", "1h", "4h", "1d"],
+                    default="15m",
+                    key="vexa_history_chart_timeframe",
+                )
                 history_options = history_df.to_dict("records")
                 history_selected_id = st.selectbox(
                     "Selecione o registro",
@@ -770,11 +798,12 @@ try:
                     historical_candles = get_chart_candles(
                         selected_history["exchange"],
                         selected_history["symbol"],
+                        chart_timeframe=history_chart_timeframe,
                         anchor_ms=int(selected_history["candle_timestamp"]),
                     )
                     render_candlestick_chart(
                         historical_candles,
-                        f'{selected_history["exchange"]} | {selected_history["symbol"]} | {selected_history["direction"]} | 15M',
+                        f'{selected_history["exchange"]} | {selected_history["symbol"]} | {selected_history["direction"]} | {history_chart_timeframe.upper()}',
                         entry=selected_history["entry"],
                         stop_loss=selected_history["stop_loss"],
                         take_profit=selected_history["take_profit"],
