@@ -159,13 +159,13 @@ def get_candles(market):
     return df
 
 @st.cache_data(ttl=300, show_spinner=False)
-def get_chart_candles(exchange, symbol, anchor_ms=None, bars_before=64, bars_after=24):
+def get_chart_candles(exchange, symbol, anchor_ms=None, bars_before=220, bars_after=24):
     """Fetch closed 15m candles; historical charts are centered on the signal candle."""
     interval_ms = 15 * 60 * 1000
     now_ms = int(time.time() * 1000)
     if anchor_ms is None:
         end_ms = now_ms
-        start_ms = end_ms - 120 * interval_ms
+        start_ms = end_ms - 240 * interval_ms
     else:
         start_ms = max(0, int(anchor_ms) - bars_before * interval_ms)
         end_ms = min(now_ms, int(anchor_ms) + bars_after * interval_ms)
@@ -200,7 +200,7 @@ def get_chart_candles(exchange, symbol, anchor_ms=None, bars_before=64, bars_aft
             "granularity": "15m",
             "startTime": str(start_ms),
             "endTime": str(end_ms),
-            "limit": "200",
+            "limit": "300",
         }
         response = requests.get(
             f"{BASE_BG}/api/v2/mix/market/candles",
@@ -250,7 +250,7 @@ def render_candlestick_chart(candles, title, entry=None, stop_loss=None,
 
     chart = candles.copy()
     chart["time"] = pd.to_datetime(chart["timestamp"], unit="ms", utc=True)
-    for period in (9, 21, 50):
+    for period in (9, 21, 50, 200):
         chart[f"ema_{period}"] = chart["close"].ewm(
             span=period, adjust=False
         ).mean()
@@ -266,7 +266,7 @@ def render_candlestick_chart(candles, title, entry=None, stop_loss=None,
         increasing_line_color="#16A36A",
         decreasing_line_color="#E05252",
     ))
-    for period, color in ((9, "#F5C518"), (21, "#4DA3FF"), (50, "#B58AE8")):
+    for period, color in ((9, "#F5C518"), (21, "#4DA3FF"), (50, "#B58AE8"), (200, "#E08B45")):
         fig.add_trace(go.Scatter(
             x=chart["time"],
             y=chart[f"ema_{period}"],
