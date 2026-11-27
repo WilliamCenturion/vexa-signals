@@ -159,7 +159,7 @@ def get_candles(market):
     return df
 
 @st.cache_data(ttl=300, show_spinner=False)
-def get_chart_candles(exchange, symbol, anchor_ms=None, bars_before=220, bars_after=24):
+def get_chart_candles(exchange, symbol, anchor_ms=None, bars_before=96, bars_after=48):
     """Fetch closed 15m candles; historical charts are centered on the signal candle."""
     interval_ms = 15 * 60 * 1000
     now_ms = int(time.time() * 1000)
@@ -287,7 +287,7 @@ def render_candlestick_chart(candles, title, entry=None, stop_loss=None,
                 line_dash="dash",
                 line_color=color,
                 annotation_text=label,
-                annotation_position="right",
+                annotation_position="left",
             )
 
     if signal_timestamp is not None:
@@ -297,7 +297,7 @@ def render_candlestick_chart(candles, title, entry=None, stop_loss=None,
             line_dash="dot",
             line_color="#FFFFFF",
             annotation_text="Sinal",
-            annotation_position="top",
+            annotation_position="top left",
         )
 
     fig.update_layout(
@@ -307,14 +307,49 @@ def render_candlestick_chart(candles, title, entry=None, stop_loss=None,
         plot_bgcolor="#090909",
         font={"color": "#F5F5F5"},
         height=height,
-        margin={"l": 8, "r": 8, "t": 42, "b": 8},
-        xaxis_rangeslider_visible=False,
-        legend={"orientation": "h", "y": 1.02, "x": 0},
+        margin={"l": 12, "r": 72, "t": 58, "b": 42},
+        dragmode="pan",
         hovermode="x unified",
+        legend={"orientation": "h", "y": 1.08, "x": 0},
+        xaxis={
+            "showgrid": True,
+            "gridcolor": "#252525",
+            "rangeslider": {"visible": True, "thickness": 0.07},
+            "rangeselector": {
+                "buttons": [
+                    {"count": 6, "label": "6H", "step": "hour", "stepmode": "backward"},
+                    {"count": 12, "label": "12H", "step": "hour", "stepmode": "backward"},
+                    {"count": 1, "label": "1D", "step": "day", "stepmode": "backward"},
+                    {"count": 3, "label": "3D", "step": "day", "stepmode": "backward"},
+                    {"step": "all", "label": "Tudo"},
+                ],
+                "bgcolor": "#171717",
+                "activecolor": "#F5C518",
+                "font": {"color": "#F5F5F5"},
+                "x": 0,
+                "y": 1.17,
+            },
+        },
+        yaxis={"showgrid": True, "gridcolor": "#252525", "side": "right"},
     )
-    fig.update_xaxes(showgrid=True, gridcolor="#252525")
-    fig.update_yaxes(showgrid=True, gridcolor="#252525", side="right")
-    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+    st.plotly_chart(
+        fig,
+        use_container_width=True,
+        config={
+            "displayModeBar": True,
+            "displaylogo": False,
+            "scrollZoom": True,
+            "doubleClick": "reset",
+            "modeBarButtonsToRemove": ["select2d", "lasso2d", "toggleSpikelines"],
+            "toImageButtonOptions": {
+                "format": "png",
+                "filename": "vexa-chart",
+                "height": 900,
+                "width": 1600,
+                "scale": 2,
+            },
+        },
+    )
 
 
 def add_indicators(df):
