@@ -186,6 +186,116 @@ def add_indicators(df):
     d["rvol"] = d["volume"] / d["volume"].shift(1).rolling(20).mean()
     return d
 
+def get_supabase_config():
+    try:
+        url = st.secrets.get("SUPABASE_URL", "").rstrip("/")
+        key = st.secrets.get("SUPABASE_SECRET_KEY", "")
+        if url and key:
+            return url, key
+    except Exception:
+        pass
+    return None, None
+
+
+def supabase_request(method, endpoint, params=None, payload=None, prefer=None):
+    url, key = get_supabase_config()
+    if not url or not key:
+        raise RuntimeError("Credenciais do Supabase não configuradas nos Secrets do Streamlit.")
+
+    headers = {
+        "apikey": key,
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json",
+    }
+    if prefer:
+        headers["Prefer"] = prefer
+
+    response = requests.request(
+        method,
+        f"{url}/rest/v1/{endpoint}",
+        headers=headers,
+        params=params,
+        json=payload,
+        timeout=20,
+    )
+    if not response.ok:
+        raise RuntimeError(f"Supabase retornou HTTP {response.status_code}: {response.text[:300]}")
+    return response
+
+
+def db_value(value):
+    if value is None or pd.isna(value):
+        return None
+    if isinstance(value, (np.integer,)):
+        return int(value)
+    if isinstance(value, (np.floating,)):
+        return float(value)
+    return value
+
+
+def save_confirmed_opportunities(frame):
+    if frame.empty:
+        return 0
+
+    records = []
+    for row in frame.to_dict("records"):
+        records.append({
+            "exchange": row["exchange"],
+            "symbol": row["symbol"],
+            "direction": row["signal"],
+            "timeframe": TIMEFRAME,
+            "candle_timestamp": int(row["candle_timestamp"]),
+            "entry": db_value(row["entry"]),
+            "stop_loss": db_value(row["stop_loss"]),
+            "take_profit": db_value(row["take_profit"]),
+            "signal_score": int(row["signal_score"]),
+            "score_long": int(row["score_long"]),
+            "score_short": int(row["score_short"]),
+            "atr": db_value(row["atr"]),
+            "rsi": db_value(row["rsi"]),
+            "adx": db_value(row["adx"]),
+            "rvol": db_value(row["rvol"]),
+            "price_at_signal": db_value(row["price"]),
+            "volume_24h_usd": db_value(row["volume_24h_usd"]),
+            "funding_rate": db_value(row["funding_rate"]),
+        })
+
+    supabase_request(
+        "POST",
+        "opportunities",
+        params={"on_conflict": "exchange,symbol,timeframe,direction,candle_timestamp"},
+        payload=records,
+        prefer="resolution=ignore-duplicates,return=minimal",
+    )
+    return len(records)
+
+
+def load_opportunity_history(limit=200):
+    response = supabase_request(
+        "GET",
+        "opportunities",
+        params={
+            "select": "id,detected_at,exchange,symbol,direction,timeframe,status,entry,stop_loss,take_profit,signal_score,rsi,adx,rvol,candle_timestamp",
+            "order": "detected_at.desc",
+            "limit": str(limit),
+        },
+    )
+    return pd.DataFrame(response.json())
+
+
+def confirm_opportunity(opportunity_id):
+    supabase_request(
+        "PATCH",
+        "opportunities",
+        params={"id": f"eq.{opportunity_id}", "status": "eq.NEW"},
+        payload={
+            "status": "CONFIRMED",
+            "user_confirmed_at": pd.Timestamp.now(tz="UTC").isoformat(),
+        },
+        prefer="return=minimal",
+    )
+
+
 def analyze_market(market):
     candles = add_indicators(get_candles(market))
     last = candles.iloc[-1]
@@ -309,6 +419,17 @@ try:
     df = df.sort_values(["_priority", "signal_score"], ascending=[True, False]).drop(columns="_priority")
 
     confirmed = df[df["signal"].isin(["LONG", "SHORT"])]
+
+    supabase_ready = bool(get_supabase_config()[0] and get_supabase_config()[1])
+    if supabase_ready:
+        try:
+            saved_count = save_confirmed_opportunities(confirmed)
+            if saved_count:
+                st.caption(f"Histórico: {saved_count} sinais confirmados enviados ao banco; duplicatas são ignoradas automaticamente.")
+        except Exception as db_error:
+            st.warning(f"Histórico Supabase indisponível nesta atualização: {db_error}")
+    else:
+        st.info("Configure SUPABASE_URL e SUPABASE_SECRET_KEY nos Secrets do Streamlit para ativar o histórico permanente.")
     longs = int((df["signal"] == "LONG").sum())
     shorts = int((df["signal"] == "SHORT").sum())
     pre = int((df["opportunity_status"] == "PRÉ-OPORTUNIDADE").sum())
@@ -359,6 +480,60 @@ try:
             "entry","stop_loss","take_profit","atr","risk_reward",
             "rsi","adx","rvol"
         ]], use_container_width=True, hide_index=True)
+
+    st.markdown("## VEXA — OPPORTUNITY HISTORY")
+    if not supabase_ready:
+        st.info("O histórico será exibido assim que a conexão com o Supabase estiver configurada.")
+    else:
+        try:
+            history_df = load_opportunity_history()
+            if history_df.empty:
+                st.info("Ainda não existem oportunidades registradas. Os próximos sinais LONG/SHORT serão salvos automaticamente.")
+            else:
+                history_display = history_df.rename(columns={
+                    "detected_at": "Identificada em (UTC)",
+                    "exchange": "Corretora",
+                    "symbol": "Ativo",
+                    "direction": "Direção",
+                    "timeframe": "Timeframe",
+                    "status": "Status",
+                    "entry": "Entrada",
+                    "stop_loss": "Stop Loss",
+                    "take_profit": "Take Profit",
+                    "signal_score": "Pontuação",
+                    "rsi": "RSI",
+                    "adx": "ADX",
+                    "rvol": "RVOL",
+                })
+                st.dataframe(
+                    history_display[[
+                        "Identificada em (UTC)", "Corretora", "Ativo", "Direção",
+                        "Timeframe", "Status", "Entrada", "Stop Loss",
+                        "Take Profit", "Pontuação", "RSI", "ADX", "RVOL"
+                    ]],
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+                pending_history = history_df[history_df["status"] == "NEW"]
+                if not pending_history.empty:
+                    st.caption("Confirmação manual: selecione uma oportunidade NEW que você validou.")
+                    history_options = pending_history.to_dict("records")
+                    selected_id = st.selectbox(
+                        "Oportunidade para confirmar",
+                        options=[item["id"] for item in history_options],
+                        format_func=lambda value: next(
+                            f'{item["exchange"]} | {item["symbol"]} | {item["direction"]} | {item["detected_at"]}'
+                            for item in history_options if item["id"] == value
+                        ),
+                        key="vexa_history_confirm_select",
+                    )
+                    if st.button("✓ Confirmar oportunidade selecionada", key="vexa_confirm_history"):
+                        confirm_opportunity(selected_id)
+                        st.success("Oportunidade confirmada. O histórico foi atualizado.")
+                        st.rerun()
+        except Exception as db_error:
+            st.warning(f"Não foi possível consultar o histórico Supabase: {db_error}")
 
     st.markdown("## PRÉ-OPORTUNIDADES")
     pre_df = df[df["opportunity_status"] == "PRÉ-OPORTUNIDADE"]
