@@ -53,6 +53,31 @@ st.title("VEXA SIGNALS 2.1")
 st.caption("MULTI-EXCHANGE MARKET INTELLIGENCE | HYPERLIQUID + BITGET | 15M")
 st.warning("Analytical signals only. No orders are placed. Validate every setup before trading.")
 
+CHART_TIMEFRAMES = ["5m", "15m", "1h", "4h", "1d"]
+if "vexa_chart_tf_top" not in st.session_state:
+    st.session_state["vexa_chart_tf_top"] = "15m"
+if "vexa_chart_tf_inline" not in st.session_state:
+    st.session_state["vexa_chart_tf_inline"] = st.session_state["vexa_chart_tf_top"]
+
+
+def _sync_chart_tf_from_top():
+    st.session_state["vexa_chart_tf_inline"] = st.session_state["vexa_chart_tf_top"]
+
+
+def _sync_chart_tf_from_inline():
+    st.session_state["vexa_chart_tf_top"] = st.session_state["vexa_chart_tf_inline"]
+
+
+st.caption("ATALHO RÁPIDO — PERÍODO DO GRÁFICO")
+st.segmented_control(
+    "Período rápido",
+    options=CHART_TIMEFRAMES,
+    key="vexa_chart_tf_top",
+    on_change=_sync_chart_tf_from_top,
+    label_visibility="collapsed",
+)
+
+
 @st.cache_data(ttl=60, show_spinner=False)
 def get_market_universe():
     rows = []
@@ -112,7 +137,8 @@ def get_market_universe():
 def get_candles(market):
     now = int(time.time() * 1000)
     if market["exchange"] == "Hyperliquid":
-        start = now - CANDLE_LIMIT * 15 * 60 * 1000
+        scanner_interval_ms = {"5m": 5*60*1000, "15m": 15*60*1000, "1h": 60*60*1000, "4h": 4*60*60*1000, "1d": 24*60*60*1000}.get(TIMEFRAME, 15*60*1000)
+        start = now - CANDLE_LIMIT * scanner_interval_ms
         r = requests.post(
             BASE_HL,
             json={"type": "candleSnapshot",
@@ -132,7 +158,7 @@ def get_candles(market):
         r = requests.get(
             f"{BASE_BG}/api/v2/mix/market/candles",
             params={"symbol": market["symbol"], "productType": "USDT-FUTURES",
-                    "granularity": {"5m": "5m", "15m": "15m", "1h": "1H", "4h": "4H", "1d": "1D"}[chart_timeframe], "limit": str(CANDLE_LIMIT)},
+                    "granularity": {"5m": "5m", "15m": "15m", "1h": "1H", "4h": "4H", "1d": "1D"}.get(TIMEFRAME, "15m"), "limit": str(CANDLE_LIMIT)},
             headers=HEADERS, timeout=20
         )
         r.raise_for_status()
@@ -151,8 +177,9 @@ def get_candles(market):
     if df.empty:
         raise ValueError("Sem candles retornados")
     df = df.drop_duplicates("timestamp").sort_values("timestamp").reset_index(drop=True)
-    # Exclude the currently forming 15-minute candle.
-    current_open = (now // (15 * 60 * 1000)) * (15 * 60 * 1000)
+    # Exclude the currently forming scanner-timeframe candle.
+    scanner_interval_ms = {"5m": 5*60*1000, "15m": 15*60*1000, "1h": 60*60*1000, "4h": 4*60*60*1000, "1d": 24*60*60*1000}.get(TIMEFRAME, 15*60*1000)
+    current_open = (now // scanner_interval_ms) * scanner_interval_ms
     df = df[df["timestamp"] < current_open].copy()
     if len(df) < 200:
         raise ValueError(f"Histórico insuficiente: {len(df)} candles fechados; mínimo 200")
@@ -646,27 +673,59 @@ try:
     pre = int((df["opportunity_status"] == "PRÉ-OPORTUNIDADE").sum())
 
     st.markdown("## VEXA — MARKET CHARTS")
-    market_chart_timeframe = st.segmented_control(
-        "Período dos gráficos de mercado",
-        options=["5m", "15m", "1h", "4h", "1d"],
-        default="15m",
-        key="vexa_market_chart_timeframe",
+    chart_market_options = (
+        markets[["exchange", "symbol"]]
+        .drop_duplicates()
+        .sort_values(["symbol", "exchange"])
+        .to_dict("records")
     )
-    market_chart_col1, market_chart_col2 = st.columns(2)
-    for chart_col, chart_symbol, chart_label in (
-        (market_chart_col1, "BTCUSDT", "BTC / USDT"),
-        (market_chart_col2, "ETHUSDT", "ETH / USDT"),
-    ):
-        with chart_col:
-            try:
-                market_candles = get_chart_candles(
-                    "Bitget", chart_symbol, chart_timeframe=market_chart_timeframe, anchor_ms=None
-                )
-                render_candlestick_chart(
-                    market_candles, f"{chart_label} | {market_chart_timeframe.upper()}", height=300
-                )
-            except Exception as chart_error:
-                st.caption(f"{chart_label}: gráfico indisponível ({chart_error})")
+    if chart_market_options:
+        chart_labels = [
+            f'{item["symbol"]} — {item["exchange"]}'
+            for item in chart_market_options
+        ]
+        preferred_index = next(
+            (i for i, item in enumerate(chart_market_options)
+             if item["symbol"] == "BTCUSDT" and item["exchange"] == "Bitget"),
+            next(
+                (i for i, item in enumerate(chart_market_options)
+                 if item["symbol"] in ("BTC", "BTCUSDT")),
+                0,
+            ),
+        )
+        selected_chart_label = st.selectbox(
+            "Ativo do gráfico",
+            options=chart_labels,
+            index=preferred_index,
+            key="vexa_market_chart_asset",
+        )
+        selected_chart_market = chart_market_options[chart_labels.index(selected_chart_label)]
+
+        st.caption("PERÍODO DO GRÁFICO")
+        st.segmented_control(
+            "Período no gráfico",
+            options=CHART_TIMEFRAMES,
+            key="vexa_chart_tf_inline",
+            on_change=_sync_chart_tf_from_inline,
+            label_visibility="collapsed",
+        )
+        market_chart_timeframe = st.session_state["vexa_chart_tf_inline"]
+        try:
+            market_candles = get_chart_candles(
+                selected_chart_market["exchange"],
+                selected_chart_market["symbol"],
+                chart_timeframe=market_chart_timeframe,
+                anchor_ms=None,
+            )
+            render_candlestick_chart(
+                market_candles,
+                f'{selected_chart_market["symbol"]} | {selected_chart_market["exchange"]} | {market_chart_timeframe.upper()}',
+                height=520,
+            )
+        except Exception as chart_error:
+            st.warning(f"Gráfico indisponível: {chart_error}")
+    else:
+        st.info("Nenhum ativo disponível para exibição no gráfico.")
 
     st.markdown("## VEXA — MARKET OVERVIEW")
     c1,c2,c3,c4,c5 = st.columns(5)
