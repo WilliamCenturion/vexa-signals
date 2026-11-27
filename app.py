@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 import requests
 import streamlit as st
+import plotly.graph_objects as go
 
 # ============================================================
 # VEXA SIGNALS 2.1 | Streamlit
@@ -156,6 +157,165 @@ def get_candles(market):
     if len(df) < 200:
         raise ValueError(f"Histórico insuficiente: {len(df)} candles fechados; mínimo 200")
     return df
+
+@st.cache_data(ttl=300, show_spinner=False)
+def get_chart_candles(exchange, symbol, anchor_ms=None, bars_before=64, bars_after=24):
+    """Fetch closed 15m candles; historical charts are centered on the signal candle."""
+    interval_ms = 15 * 60 * 1000
+    now_ms = int(time.time() * 1000)
+    if anchor_ms is None:
+        end_ms = now_ms
+        start_ms = end_ms - 120 * interval_ms
+    else:
+        start_ms = max(0, int(anchor_ms) - bars_before * interval_ms)
+        end_ms = min(now_ms, int(anchor_ms) + bars_after * interval_ms)
+
+    if exchange == "Hyperliquid":
+        request = {
+            "type": "candleSnapshot",
+            "req": {
+                "coin": symbol,
+                "interval": TIMEFRAME,
+                "startTime": start_ms,
+                "endTime": end_ms,
+            },
+        }
+        response = requests.post(
+            BASE_HL, json=request, headers=HEADERS, timeout=20
+        )
+        response.raise_for_status()
+        raw = response.json()
+        rows = [{
+            "timestamp": int(item["t"]),
+            "open": float(item["o"]),
+            "high": float(item["h"]),
+            "low": float(item["l"]),
+            "close": float(item["c"]),
+            "volume": float(item["v"]),
+        } for item in raw]
+    else:
+        params = {
+            "symbol": symbol,
+            "productType": "USDT-FUTURES",
+            "granularity": "15m",
+            "startTime": str(start_ms),
+            "endTime": str(end_ms),
+            "limit": "200",
+        }
+        response = requests.get(
+            f"{BASE_BG}/api/v2/mix/market/candles",
+            params=params,
+            headers=HEADERS,
+            timeout=20,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if payload.get("code") != "00000":
+            raise RuntimeError(payload.get("msg", "Bitget chart candles error"))
+        raw = payload.get("data", [])
+        rows = [{
+            "timestamp": int(item[0]),
+            "open": float(item[1]),
+            "high": float(item[2]),
+            "low": float(item[3]),
+            "close": float(item[4]),
+            "volume": float(item[6] if len(item) > 6 else item[5]),
+        } for item in raw]
+
+    candles = pd.DataFrame(rows)
+    if candles.empty:
+        return candles
+    candles = (
+        candles.drop_duplicates("timestamp")
+        .sort_values("timestamp")
+        .reset_index(drop=True)
+    )
+    # Do not plot the still-forming candle.
+    current_open = (now_ms // interval_ms) * interval_ms
+    candles = candles[candles["timestamp"] < current_open].copy()
+    if anchor_ms is not None:
+        candles = candles[
+            (candles["timestamp"] >= start_ms)
+            & (candles["timestamp"] <= end_ms)
+        ].copy()
+    return candles
+
+
+def render_candlestick_chart(candles, title, entry=None, stop_loss=None,
+                             take_profit=None, signal_timestamp=None,
+                             height=330):
+    if candles.empty:
+        st.info("Não há candles disponíveis para este gráfico.")
+        return
+
+    chart = candles.copy()
+    chart["time"] = pd.to_datetime(chart["timestamp"], unit="ms", utc=True)
+    for period in (9, 21, 50):
+        chart[f"ema_{period}"] = chart["close"].ewm(
+            span=period, adjust=False
+        ).mean()
+
+    fig = go.Figure()
+    fig.add_trace(go.Candlestick(
+        x=chart["time"],
+        open=chart["open"],
+        high=chart["high"],
+        low=chart["low"],
+        close=chart["close"],
+        name="Preço",
+        increasing_line_color="#16A36A",
+        decreasing_line_color="#E05252",
+    ))
+    for period, color in ((9, "#F5C518"), (21, "#4DA3FF"), (50, "#B58AE8")):
+        fig.add_trace(go.Scatter(
+            x=chart["time"],
+            y=chart[f"ema_{period}"],
+            mode="lines",
+            name=f"EMA {period}",
+            line={"width": 1, "color": color},
+        ))
+
+    levels = [
+        (entry, "Entrada", "#F5C518"),
+        (stop_loss, "Stop Loss", "#E05252"),
+        (take_profit, "Take Profit", "#16A36A"),
+    ]
+    for value, label, color in levels:
+        if value is not None and pd.notna(value):
+            fig.add_hline(
+                y=float(value),
+                line_dash="dash",
+                line_color=color,
+                annotation_text=label,
+                annotation_position="right",
+            )
+
+    if signal_timestamp is not None:
+        signal_time = pd.to_datetime(int(signal_timestamp), unit="ms", utc=True)
+        fig.add_vline(
+            x=signal_time,
+            line_dash="dot",
+            line_color="#FFFFFF",
+            annotation_text="Sinal",
+            annotation_position="top",
+        )
+
+    fig.update_layout(
+        title=title,
+        template="plotly_dark",
+        paper_bgcolor="#090909",
+        plot_bgcolor="#090909",
+        font={"color": "#F5F5F5"},
+        height=height,
+        margin={"l": 8, "r": 8, "t": 42, "b": 8},
+        xaxis_rangeslider_visible=False,
+        legend={"orientation": "h", "y": 1.02, "x": 0},
+        hovermode="x unified",
+    )
+    fig.update_xaxes(showgrid=True, gridcolor="#252525")
+    fig.update_yaxes(showgrid=True, gridcolor="#252525", side="right")
+    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+
 
 def add_indicators(df):
     d = df.copy()
@@ -434,6 +594,23 @@ try:
     shorts = int((df["signal"] == "SHORT").sum())
     pre = int((df["opportunity_status"] == "PRÉ-OPORTUNIDADE").sum())
 
+    st.markdown("## VEXA — MARKET CHARTS")
+    market_chart_col1, market_chart_col2 = st.columns(2)
+    for chart_col, chart_symbol, chart_label in (
+        (market_chart_col1, "BTCUSDT", "BTC / USDT"),
+        (market_chart_col2, "ETHUSDT", "ETH / USDT"),
+    ):
+        with chart_col:
+            try:
+                market_candles = get_chart_candles(
+                    "Bitget", chart_symbol, anchor_ms=None
+                )
+                render_candlestick_chart(
+                    market_candles, f"{chart_label} | 15M", height=300
+                )
+            except Exception as chart_error:
+                st.caption(f"{chart_label}: gráfico indisponível ({chart_error})")
+
     st.markdown("## VEXA — MARKET OVERVIEW")
     c1,c2,c3,c4,c5 = st.columns(5)
     c1.metric("MERCADOS ANALISADOS", len(df))
@@ -481,6 +658,30 @@ try:
             "rsi","adx","rvol"
         ]], use_container_width=True, hide_index=True)
 
+        st.markdown("### Gráficos das oportunidades deste ciclo")
+        for _, opportunity in confirmed.head(5).iterrows():
+            chart_title = (
+                f'{opportunity["exchange"]} | {opportunity["symbol"]} '
+                f'| {opportunity["signal"]}'
+            )
+            with st.expander(f"📊 {chart_title}", expanded=False):
+                try:
+                    opportunity_candles = get_chart_candles(
+                        opportunity["exchange"],
+                        opportunity["symbol"],
+                        anchor_ms=int(opportunity["candle_timestamp"]),
+                    )
+                    render_candlestick_chart(
+                        opportunity_candles,
+                        chart_title + " | 15M",
+                        entry=opportunity["entry"],
+                        stop_loss=opportunity["stop_loss"],
+                        take_profit=opportunity["take_profit"],
+                        signal_timestamp=opportunity["candle_timestamp"],
+                    )
+                except Exception as chart_error:
+                    st.warning(f"Não foi possível carregar este gráfico: {chart_error}")
+
     st.markdown("## VEXA — OPPORTUNITY HISTORY")
     if not supabase_ready:
         st.info("O histórico será exibido assim que a conexão com o Supabase estiver configurada.")
@@ -514,6 +715,39 @@ try:
                     use_container_width=True,
                     hide_index=True,
                 )
+
+                st.markdown("### Visualizar gráfico de uma oportunidade histórica")
+                history_options = history_df.to_dict("records")
+                history_selected_id = st.selectbox(
+                    "Selecione o registro",
+                    options=[item["id"] for item in history_options],
+                    format_func=lambda value: next(
+                        f'{item["exchange"]} | {item["symbol"]} | {item["direction"]} | {item["detected_at"]}'
+                        for item in history_options if item["id"] == value
+                    ),
+                    key="vexa_history_chart_select",
+                )
+                selected_history = next(
+                    item for item in history_options
+                    if item["id"] == history_selected_id
+                )
+                try:
+                    historical_candles = get_chart_candles(
+                        selected_history["exchange"],
+                        selected_history["symbol"],
+                        anchor_ms=int(selected_history["candle_timestamp"]),
+                    )
+                    render_candlestick_chart(
+                        historical_candles,
+                        f'{selected_history["exchange"]} | {selected_history["symbol"]} | {selected_history["direction"]} | 15M',
+                        entry=selected_history["entry"],
+                        stop_loss=selected_history["stop_loss"],
+                        take_profit=selected_history["take_profit"],
+                        signal_timestamp=selected_history["candle_timestamp"],
+                        height=390,
+                    )
+                except Exception as chart_error:
+                    st.warning(f"Gráfico histórico indisponível: {chart_error}")
 
                 pending_history = history_df[history_df["status"] == "NEW"]
                 if not pending_history.empty:
