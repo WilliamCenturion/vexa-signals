@@ -1,160 +1,160 @@
+    display_cols = [
+        "exchange","symbol","signal","opportunity_status","signal_score",
+        "price","volume_24h_usd","funding_rate","rsi","adx","rvol",
+        "entry","stop_loss","take_profit","risk_reward"
+    ]
+    st.markdown("## VEXA — MARKET SCANNER")
+    st.dataframe(view[display_cols], use_container_width=True, hide_index=True)
+
+    st.markdown("## OPORTUNIDADES CONFIRMADAS")
+    if confirmed.empty:
+        st.info("Nenhuma oportunidade confirmada neste ciclo.")
+    else:
+        st.dataframe(confirmed[[
+            "exchange","symbol","signal","signal_score","price",
+            "entry","stop_loss","take_profit","atr","risk_reward",
+            "rsi","adx","rvol"
+        ]], use_container_width=True, hide_index=True)
+
+        st.markdown("### Gráficos das oportunidades deste ciclo")
+        for _, opportunity in confirmed.head(5).iterrows():
+            chart_title = (
+                f'{opportunity["exchange"]} | {opportunity["symbol"]} '
+                f'| {opportunity["signal"]}'
             )
+            with st.expander(f"📊 {chart_title}", expanded=False):
+                try:
+                    opportunity_candles = get_chart_candles(
+                        opportunity["exchange"],
+                        opportunity["symbol"],
+                        anchor_ms=int(opportunity["candle_timestamp"]),
+                    )
+                    render_candlestick_chart(
+                        opportunity_candles,
+                        chart_title + " | 15M",
+                        entry=opportunity["entry"],
+                        stop_loss=opportunity["stop_loss"],
+                        take_profit=opportunity["take_profit"],
+                        signal_timestamp=opportunity["candle_timestamp"],
+                    )
+                except Exception as chart_error:
+                    st.warning(f"Não foi possível carregar este gráfico: {chart_error}")
 
-    if signal_timestamp is not None:
-        signal_time = (
-            pd.to_datetime(int(signal_timestamp), unit="ms", utc=True)
-            .tz_convert(BR_TZ)
-            .tz_localize(None)
-        )
-        fig.add_vline(
-            x=signal_time,
-            line_dash="dot",
-            line_color="#FFFFFF",
-            annotation_text="Sinal",
-            annotation_position="top left",
-        )
+    st.markdown("## VEXA — OPPORTUNITY HISTORY")
+    if not supabase_ready:
+        st.info("O histórico será exibido assim que a conexão com o Supabase estiver configurada.")
+    else:
+        try:
+            history_df = load_opportunity_history()
+            if history_df.empty:
+                st.info("Ainda não existem oportunidades registradas. Os próximos sinais LONG/SHORT serão salvos automaticamente.")
+            else:
+                history_display = history_df.copy()
+                history_display["detected_at"] = (
+                    pd.to_datetime(history_display["detected_at"], utc=True)
+                    .dt.tz_convert(BR_TZ)
+                    .dt.strftime("%d/%m/%Y %H:%M:%S")
+                )
+                history_display = history_display.rename(columns={
+                    "detected_at": "Identificada em (Brasília)",
+                    "exchange": "Corretora",
+                    "symbol": "Ativo",
+                    "direction": "Direção",
+                    "timeframe": "Timeframe",
+                    "status": "Status",
+                    "entry": "Entrada",
+                    "stop_loss": "Stop Loss",
+                    "take_profit": "Take Profit",
+                    "signal_score": "Pontuação",
+                    "rsi": "RSI",
+                    "adx": "ADX",
+                    "rvol": "RVOL",
+                })
+                st.dataframe(
+                    history_display[[
+                        "Identificada em (Brasília)", "Corretora", "Ativo", "Direção",
+                        "Timeframe", "Status", "Entrada", "Stop Loss",
+                        "Take Profit", "Pontuação", "RSI", "ADX", "RVOL"
+                    ]],
+                    use_container_width=True,
+                    hide_index=True,
+                )
 
-    fig.update_layout(
-        title=title,
-        template="plotly_dark",
-        paper_bgcolor="#090909",
-        plot_bgcolor="#090909",
-        font={"color": "#F5F5F5"},
-        height=height,
-        margin={"l": 12, "r": 72, "t": 58, "b": 42},
-        dragmode="pan",
-        hovermode="x unified",
-        legend={"orientation": "h", "y": 1.08, "x": 0},
-        xaxis={
-            "showgrid": True,
-            "gridcolor": "#252525",
-            "title": "Horário de Brasília (UTC−3)",
-            "rangeslider": {"visible": True, "thickness": 0.07},
-        },
-        yaxis={"showgrid": True, "gridcolor": "#252525", "side": "right"},
-    )
-    st.plotly_chart(
-        fig,
-        use_container_width=True,
-        config={
-            "displayModeBar": True,
-            "displaylogo": False,
-            "scrollZoom": True,
-            "doubleClick": "reset",
-            "modeBarButtonsToRemove": ["select2d", "lasso2d", "toggleSpikelines"],
-            "toImageButtonOptions": {
-                "format": "png",
-                "filename": "vexa-chart",
-                "height": 900,
-                "width": 1600,
-                "scale": 2,
-            },
-        },
-    )
+                st.markdown("### Visualizar gráfico de uma oportunidade histórica")
+                history_chart_timeframe = st.segmented_control(
+                    "Período do gráfico histórico",
+                    options=["5m", "15m", "1h", "4h", "1d"],
+                    default="15m",
+                    key="vexa_history_chart_timeframe",
+                )
+                history_options = history_df.to_dict("records")
+                history_selected_id = st.selectbox(
+                    "Selecione o registro",
+                    options=[item["id"] for item in history_options],
+                    format_func=lambda value: next(
+                        f'{item["exchange"]} | {item["symbol"]} | {item["direction"]} | {format_brasilia(item["detected_at"])} (Brasília)'
+                        for item in history_options if item["id"] == value
+                    ),
+                    key="vexa_history_chart_select",
+                )
+                selected_history = next(
+                    item for item in history_options
+                    if item["id"] == history_selected_id
+                )
+                try:
+                    historical_candles = get_chart_candles(
+                        selected_history["exchange"],
+                        selected_history["symbol"],
+                        chart_timeframe=history_chart_timeframe,
+                        anchor_ms=int(selected_history["candle_timestamp"]),
+                    )
+                    render_candlestick_chart(
+                        historical_candles,
+                        f'{selected_history["exchange"]} | {selected_history["symbol"]} | {selected_history["direction"]} | {history_chart_timeframe.upper()}',
+                        entry=selected_history["entry"],
+                        stop_loss=selected_history["stop_loss"],
+                        take_profit=selected_history["take_profit"],
+                        signal_timestamp=selected_history["candle_timestamp"],
+                        height=390,
+                    )
+                except Exception as chart_error:
+                    st.warning(f"Gráfico histórico indisponível: {chart_error}")
 
+                pending_history = history_df[history_df["status"] == "NEW"]
+                if not pending_history.empty:
+                    st.caption("Confirmação manual: selecione uma oportunidade NEW que você validou.")
+                    history_options = pending_history.to_dict("records")
+                    selected_id = st.selectbox(
+                        "Oportunidade para confirmar",
+                        options=[item["id"] for item in history_options],
+                        format_func=lambda value: next(
+                            f'{item["exchange"]} | {item["symbol"]} | {item["direction"]} | {format_brasilia(item["detected_at"])} (Brasília)'
+                            for item in history_options if item["id"] == value
+                        ),
+                        key="vexa_history_confirm_select",
+                    )
+                    if st.button("✓ Confirmar oportunidade selecionada", key="vexa_confirm_history"):
+                        confirm_opportunity(selected_id)
+                        st.success("Oportunidade confirmada. O histórico foi atualizado.")
+                        st.rerun()
+        except Exception as db_error:
+            st.warning(f"Não foi possível consultar o histórico Supabase: {db_error}")
 
-def add_indicators(df):
-    d = df.copy()
-    close, high, low = d["close"], d["high"], d["low"]
-    for period in (9, 21, 50, 200):
-        d[f"ema_{period}"] = close.ewm(span=period, adjust=False).mean()
+    st.markdown("## PRÉ-OPORTUNIDADES")
+    pre_df = df[df["opportunity_status"] == "PRÉ-OPORTUNIDADE"]
+    if pre_df.empty:
+        st.info("Nenhuma pré-oportunidade neste ciclo.")
+    else:
+        st.dataframe(pre_df[[
+            "exchange","symbol","score_long","score_short","signal_score",
+            "rsi","adx","rvol"
+        ]], use_container_width=True, hide_index=True)
 
-    delta = close.diff()
-    gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False).mean()
-    loss = (-delta.clip(upper=0)).ewm(alpha=1/14, adjust=False).mean()
-    rs = gain / loss.replace(0, np.nan)
-    d["rsi"] = (100 - (100 / (1 + rs))).fillna(50)
+    if errors:
+        with st.expander(f"Detalhes das {len(errors)} falhas"):
+            st.dataframe(pd.DataFrame(errors), use_container_width=True, hide_index=True)
 
-    prev_close = close.shift(1)
-    tr = pd.concat([(high-low), (high-prev_close).abs(),
-                    (low-prev_close).abs()], axis=1).max(axis=1)
-    d["atr"] = tr.ewm(alpha=1/14, adjust=False).mean()
-
-    up = high.diff()
-    down = -low.diff()
-    plus_dm = up.where((up > down) & (up > 0), 0.0)
-    minus_dm = down.where((down > up) & (down > 0), 0.0)
-    atr_safe = d["atr"].replace(0, np.nan)
-    plus_di = 100 * plus_dm.ewm(alpha=1/14, adjust=False).mean() / atr_safe
-    minus_di = 100 * minus_dm.ewm(alpha=1/14, adjust=False).mean() / atr_safe
-    dx = 100 * (plus_di-minus_di).abs() / (plus_di+minus_di).replace(0, np.nan)
-    d["adx"] = dx.ewm(alpha=1/14, adjust=False).mean().fillna(0)
-    d["rvol"] = d["volume"] / d["volume"].shift(1).rolling(20).mean()
-    return d
-
-def get_supabase_config():
-    try:
-        url = st.secrets.get("SUPABASE_URL", "").rstrip("/")
-        key = st.secrets.get("SUPABASE_SECRET_KEY", "")
-        if url and key:
-            return url, key
-    except Exception:
-        pass
-    return None, None
-
-
-def supabase_request(method, endpoint, params=None, payload=None, prefer=None):
-    url, key = get_supabase_config()
-    if not url or not key:
-        raise RuntimeError("Credenciais do Supabase não configuradas nos Secrets do Streamlit.")
-
-    headers = {
-        "apikey": key,
-        "Authorization": f"Bearer {key}",
-        "Content-Type": "application/json",
-    }
-    if prefer:
-        headers["Prefer"] = prefer
-
-    response = requests.request(
-        method,
-        f"{url}/rest/v1/{endpoint}",
-        headers=headers,
-        params=params,
-        json=payload,
-        timeout=20,
-    )
-    if not response.ok:
-        raise RuntimeError(f"Supabase retornou HTTP {response.status_code}: {response.text[:300]}")
-    return response
-
-
-def db_value(value):
-    if value is None or pd.isna(value):
-        return None
-    if isinstance(value, (np.integer,)):
-        return int(value)
-    if isinstance(value, (np.floating,)):
-        return float(value)
-    return value
-
-
-def save_confirmed_opportunities(frame):
-    if frame.empty:
-        return 0
-
-    records = []
-    for row in frame.to_dict("records"):
-        records.append({
-            "exchange": row["exchange"],
-            "symbol": row["symbol"],
-            "direction": row["signal"],
-            "timeframe": TIMEFRAME,
-            "candle_timestamp": int(row["candle_timestamp"]),
-            "entry": db_value(row["entry"]),
-            "stop_loss": db_value(row["stop_loss"]),
-            "take_profit": db_value(row["take_profit"]),
-            "signal_score": int(row["signal_score"]),
-            "score_long": int(row["score_long"]),
-            "score_short": int(row["score_short"]),
-            "atr": db_value(row["atr"]),
-            "rsi": db_value(row["rsi"]),
-            "adx": db_value(row["adx"]),
-            "rvol": db_value(row["rvol"]),
-            "price_at_signal": db_value(row["price"]),
-            "volume_24h_usd": db_value(row["volume_24h_usd"]),
-            "funding_rate": db_value(row["funding_rate"]),
-        })
-
-    supabase_request(
-        "POST",
+    st.caption("Entrada é preço de referência do último candle fechado, não preço garantido de execução. TP/SL são níveis teóricos por ATR (1,5x / 3x). Sinais não são recomendação financeira.")
+except Exception as exc:
+    st.error(f"Falha ao carregar o VEXA: {exc}")
+    st.info("Tente atualizar a aplicação. Se o erro persistir, envie a mensagem completa.")
