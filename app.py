@@ -1,96 +1,125 @@
-import time
-from zoneinfo import ZoneInfo
-from concurrent.futures import ThreadPoolExecutor, as_completed
+                        stop_loss=opportunity["stop_loss"],
+                        take_profit=opportunity["take_profit"],
+                        signal_timestamp=opportunity["candle_timestamp"],
+                    )
+                except Exception as chart_error:
+                    st.warning(f"Não foi possível carregar este gráfico: {chart_error}")
 
-import numpy as np
-import pandas as pd
-import requests
-import streamlit as st
-import plotly.graph_objects as go
+    st.markdown("## VEXA — OPPORTUNITY HISTORY")
+    if not supabase_ready:
+        st.info("O histórico será exibido assim que a conexão com o Supabase estiver configurada.")
+    else:
+        try:
+            history_df = load_opportunity_history()
+            if history_df.empty:
+                st.info("Ainda não existem oportunidades registradas. Os próximos sinais LONG/SHORT serão salvos automaticamente.")
+            else:
+                history_display = history_df.copy()
+                history_display["detected_at"] = (
+                    pd.to_datetime(history_display["detected_at"], utc=True)
+                    .dt.tz_convert(BR_TZ)
+                    .dt.strftime("%d/%m/%Y %H:%M:%S")
+                )
+                history_display = history_display.rename(columns={
+                    "detected_at": "Identificada em (Brasília)",
+                    "exchange": "Corretora",
+                    "symbol": "Ativo",
+                    "direction": "Direção",
+                    "timeframe": "Timeframe",
+                    "status": "Status",
+                    "entry": "Entrada",
+                    "stop_loss": "Stop Loss",
+                    "take_profit": "Take Profit",
+                    "signal_score": "Pontuação",
+                    "rsi": "RSI",
+                    "adx": "ADX",
+                    "rvol": "RVOL",
+                })
+                st.dataframe(
+                    history_display[[
+                        "Identificada em (Brasília)", "Corretora", "Ativo", "Direção",
+                        "Timeframe", "Status", "Entrada", "Stop Loss",
+                        "Take Profit", "Pontuação", "RSI", "ADX", "RVOL"
+                    ]],
+                    use_container_width=True,
+                    hide_index=True,
+                )
 
-# Horário oficial de Brasília (UTC-3).
-BR_TZ = ZoneInfo("America/Sao_Paulo")
+                st.markdown("### Visualizar gráfico de uma oportunidade histórica")
+                history_chart_timeframe = st.segmented_control(
+                    "Período do gráfico histórico",
+                    options=["5m", "15m", "1h", "4h", "1d"],
+                    default="15m",
+                    key="vexa_history_chart_timeframe",
+                )
+                history_options = history_df.to_dict("records")
+                history_selected_id = st.selectbox(
+                    "Selecione o registro",
+                    options=[item["id"] for item in history_options],
+                    format_func=lambda value: next(
+                        f'{item["exchange"]} | {item["symbol"]} | {item["direction"]} | {format_brasilia(item["detected_at"])} (Brasília)'
+                        for item in history_options if item["id"] == value
+                    ),
+                    key="vexa_history_chart_select",
+                )
+                selected_history = next(
+                    item for item in history_options
+                    if item["id"] == history_selected_id
+                )
+                try:
+                    historical_candles = get_chart_candles(
+                        selected_history["exchange"],
+                        selected_history["symbol"],
+                        chart_timeframe=history_chart_timeframe,
+                        anchor_ms=int(selected_history["candle_timestamp"]),
+                    )
+                    render_candlestick_chart(
+                        historical_candles,
+                        f'{selected_history["exchange"]} | {selected_history["symbol"]} | {selected_history["direction"]} | {history_chart_timeframe.upper()}',
+                        entry=selected_history["entry"],
+                        stop_loss=selected_history["stop_loss"],
+                        take_profit=selected_history["take_profit"],
+                        signal_timestamp=selected_history["candle_timestamp"],
+                        height=390,
+                    )
+                except Exception as chart_error:
+                    st.warning(f"Gráfico histórico indisponível: {chart_error}")
 
-def brasilia_now():
-    """Retorna a data/hora atual com fuso explícito de Brasília."""
-    return pd.Timestamp.now(tz=BR_TZ)
+                pending_history = history_df[history_df["status"] == "NEW"]
+                if not pending_history.empty:
+                    st.caption("Confirmação manual: selecione uma oportunidade NEW que você validou.")
+                    history_options = pending_history.to_dict("records")
+                    selected_id = st.selectbox(
+                        "Oportunidade para confirmar",
+                        options=[item["id"] for item in history_options],
+                        format_func=lambda value: next(
+                            f'{item["exchange"]} | {item["symbol"]} | {item["direction"]} | {format_brasilia(item["detected_at"])} (Brasília)'
+                            for item in history_options if item["id"] == value
+                        ),
+                        key="vexa_history_confirm_select",
+                    )
+                    if st.button("✓ Confirmar oportunidade selecionada", key="vexa_confirm_history"):
+                        confirm_opportunity(selected_id)
+                        st.success("Oportunidade confirmada. O histórico foi atualizado.")
+                        st.rerun()
+        except Exception as db_error:
+            st.warning(f"Não foi possível consultar o histórico Supabase: {db_error}")
 
-def format_brasilia(value):
-    """Converte um timestamp armazenado em UTC para exibição em Brasília."""
-    if value is None or pd.isna(value):
-        return "—"
-    timestamp = pd.to_datetime(value, utc=True)
-    return timestamp.tz_convert(BR_TZ).strftime("%d/%m/%Y %H:%M:%S")
+    st.markdown("## PRÉ-OPORTUNIDADES")
+    pre_df = df[df["opportunity_status"] == "PRÉ-OPORTUNIDADE"]
+    if pre_df.empty:
+        st.info("Nenhuma pré-oportunidade neste ciclo.")
+    else:
+        st.dataframe(pre_df[[
+            "exchange","symbol","score_long","score_short","signal_score",
+            "rsi","adx","rvol"
+        ]], use_container_width=True, hide_index=True)
 
-# ============================================================
-# VEXA | Streamlit
-# Public market data only. No order execution.
-# ============================================================
+    if errors:
+        with st.expander(f"Detalhes das {len(errors)} falhas"):
+            st.dataframe(pd.DataFrame(errors), use_container_width=True, hide_index=True)
 
-st.set_page_config(
-    page_title="VEXA | Market Intelligence",
-    page_icon="📈",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
-
-st.markdown("""
-<style>
-.stApp { background:#090909; color:#F5F5F5; }
-[data-testid="stHeader"] { background:rgba(9,9,9,0); }
-[data-testid="stSidebar"] { background:#141414; }
-h1,h2,h3,p,label,span { color:#F5F5F5; }
-h1,h2 { color:#F5C518 !important; }
-div[data-testid="stMetric"] {
-  background:#171717; border:1px solid #3A3214;
-  padding:14px; border-radius:10px;
-}
-div[data-testid="stMetricLabel"] { color:#F5C518 !important; }
-div[data-testid="stMetricValue"] { color:#FFFFFF !important; }
-.stButton>button { background:#F5C518; color:#090909; border:0; font-weight:700; }
-.stButton>button:hover { background:#FFD83D; color:#090909; }
-[data-testid="stDataFrame"] { border:1px solid #3A3214; }
-small { color:#B7A96B !important; }
-.vexa-brand { margin: 8px 0 18px 0; }
-.vexa-wordmark {
-  color: #D6B84A;
-  font-size: clamp(2.8rem, 5vw, 4.2rem);
-  line-height: 1;
-  font-weight: 850;
-  letter-spacing: 0.16em;
-  font-family: Inter, "Segoe UI", sans-serif;
-}
-.vexa-subtitle {
-  color: #E7E7E7;
-  font-size: 0.88rem;
-  font-weight: 700;
-  letter-spacing: 0.23em;
-  margin-top: 10px;
-}
-.vexa-description {
-  color: #858B96;
-  font-size: 0.72rem;
-  letter-spacing: 0.13em;
-  margin-top: 5px;
-}
-.vexa-notice {
-  background: #191919;
-  border: 1px solid #806A25;
-  border-left: 4px solid #D6B84A;
-  border-radius: 9px;
-  padding: 15px 18px;
-  margin: 14px 0 20px 0;
-}
-.vexa-notice-title {
-  color: #E4BD45;
-  font-size: 0.78rem;
-  font-weight: 800;
-  letter-spacing: 0.09em;
-  margin-bottom: 7px;
-}
-.vexa-notice-text {
-  color: #E5E5E5;
-  font-size: 0.94rem;
-  line-height: 1.5;
-}
-</style>
+    st.caption("Entrada é preço de referência do último candle fechado, não preço garantido de execução. TP/SL são níveis teóricos por ATR (1,5x / 3x). Sinais não são recomendação financeira.")
+except Exception as exc:
+    st.error(f"Falha ao carregar o VEXA: {exc}")
+    st.info("Tente atualizar a aplicação. Se o erro persistir, envie a mensagem completa.")
