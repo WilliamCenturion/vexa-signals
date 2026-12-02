@@ -605,6 +605,342 @@ def confirm_opportunity(opportunity_id):
     )
 
 
+
+# ============================================================
+# VEXA PAPER TRADING — simulação independente, sem ordens reais
+# ============================================================
+PAPER_INITIAL_CAPITAL = 20.0
+PAPER_RISK_PCT = 0.02
+PAPER_FEE_RATE = 0.0005  # estimativa: 0,05% por lado
+PAPER_MAX_OPEN_TRADES = 10
+
+
+def paper_load_trades(status=None, limit=1000):
+    params = {
+        "select": "*",
+        "order": "created_at.desc",
+        "limit": str(limit),
+    }
+    if status:
+        params["status"] = f"eq.{status}"
+    response = supabase_request("GET", "paper_trades", params=params)
+    return pd.DataFrame(response.json())
+
+
+def paper_equity_and_exposure():
+    trades = paper_load_trades(limit=5000)
+    if trades.empty:
+        return PAPER_INITIAL_CAPITAL, 0.0, 0.0, trades
+
+    closed = trades[trades["status"] == "CLOSED"].copy()
+    opened = trades[trades["status"] == "OPEN"].copy()
+    realized = pd.to_numeric(closed.get("net_pnl", pd.Series(dtype=float)), errors="coerce").fillna(0).sum()
+    exposure = pd.to_numeric(opened.get("notional_usdt", pd.Series(dtype=float)), errors="coerce").fillna(0).sum()
+    equity = PAPER_INITIAL_CAPITAL + float(realized)
+    return equity, float(exposure), float(realized), trades
+
+
+def paper_open_confirmed_signals(confirmed_frame):
+    """Abre uma simulação por sinal confirmado; a chave única impede duplicatas."""
+    if confirmed_frame.empty:
+        return 0, []
+
+    equity, exposure, _, existing = paper_equity_and_exposure()
+    if equity <= 0:
+        return 0, ["Capital simulado zerado ou negativo; novas entradas bloqueadas."]
+
+    open_count = 0
+    messages = []
+    open_trades = int((existing["status"] == "OPEN").sum()) if not existing.empty else 0
+
+    # Só sinais com direção confirmada e níveis válidos.
+    candidates = confirmed_frame[
+        confirmed_frame["signal"].isin(["LONG", "SHORT"])
+    ].sort_values("signal_score", ascending=False)
+
+    for row in candidates.to_dict("records"):
+        if open_count + open_trades >= PAPER_MAX_OPEN_TRADES:
+            messages.append(f"Limite de {PAPER_MAX_OPEN_TRADES} operações abertas atingido.")
+            break
+
+        entry = float(row["entry"])
+        stop = float(row["stop_loss"])
+        target = float(row["take_profit"])
+        direction = row["signal"]
+        distance = abs(entry - stop)
+
+        if not all(np.isfinite(v) and v > 0 for v in (entry, stop, target)) or distance <= 0:
+            continue
+        if (direction == "LONG" and not (stop < entry < target)) or (
+            direction == "SHORT" and not (target < entry < stop)
+        ):
+            continue
+
+        # Risco de 2% do patrimônio; tamanho limitado ao capital livre (sem alavancagem).
+        risk_budget = equity * PAPER_RISK_PCT
+        available_capital = max(0.0, equity - exposure)
+        quantity_by_risk = risk_budget / distance
+        quantity_by_cash = available_capital / entry
+        quantity = min(quantity_by_risk, quantity_by_cash)
+        if not np.isfinite(quantity) or quantity <= 0:
+            continue
+
+        notional = quantity * entry
+        actual_risk = quantity * distance
+        if notional <= 0 or actual_risk <= 0:
+            continue
+
+        payload = {
+            "exchange": row["exchange"],
+            "symbol": row["symbol"],
+            "timeframe": TIMEFRAME,
+            "direction": direction,
+            "status": "OPEN",
+            "candle_timestamp": int(row["candle_timestamp"]),
+            "opened_at": pd.to_datetime(int(row["candle_timestamp"]), unit="ms", utc=True).isoformat(),
+            "entry_price": entry,
+            "stop_loss": stop,
+            "take_profit": target,
+            "quantity": quantity,
+            "notional_usdt": notional,
+            "risk_amount": actual_risk,
+            "risk_pct": (actual_risk / equity) * 100 if equity else 0,
+            "signal_score": int(row["signal_score"]),
+            "initial_capital": PAPER_INITIAL_CAPITAL,
+        }
+
+        try:
+            supabase_request(
+                "POST",
+                "paper_trades",
+                params={"on_conflict": "exchange,symbol,timeframe,direction,candle_timestamp"},
+                payload=payload,
+                prefer="resolution=ignore-duplicates,return=representation",
+            )
+            # Recarrega para saber se a chave única realmente inseriu uma linha.
+            check = supabase_request(
+                "GET",
+                "paper_trades",
+                params={
+                    "select": "id,status",
+                    "exchange": f"eq.{row['exchange']}",
+                    "symbol": f"eq.{row['symbol']}",
+                    "timeframe": f"eq.{TIMEFRAME}",
+                    "direction": f"eq.{direction}",
+                    "candle_timestamp": f"eq.{int(row['candle_timestamp'])}",
+                    "limit": "1",
+                },
+            ).json()
+            if check:
+                # Só incrementa exposição se a operação ainda não constava da lista inicial.
+                already_present = (
+                    not existing.empty
+                    and (
+                        (existing["exchange"] == row["exchange"])
+                        & (existing["symbol"] == row["symbol"])
+                        & (existing["timeframe"] == TIMEFRAME)
+                        & (existing["direction"] == direction)
+                        & (pd.to_numeric(existing["candle_timestamp"], errors="coerce") == int(row["candle_timestamp"]))
+                    ).any()
+                )
+                if not already_present and check[0].get("status") == "OPEN":
+                    open_count += 1
+                    exposure += notional
+        except Exception as exc:
+            messages.append(f"{row['symbol']}: falha ao registrar simulação ({exc}).")
+
+    return open_count, messages
+
+
+def paper_close_open_trades():
+    """Avalia somente candles posteriores ao candle que gerou a entrada."""
+    try:
+        opened = paper_load_trades(status="OPEN", limit=500)
+    except Exception as exc:
+        return 0, [f"Não foi possível carregar posições simuladas: {exc}"]
+
+    if opened.empty:
+        return 0, []
+
+    closed_count = 0
+    messages = []
+    for trade in opened.to_dict("records"):
+        try:
+            market = {"exchange": trade["exchange"], "symbol": trade["symbol"]}
+            candles = get_candles(market)
+            future = candles[candles["timestamp"] > int(trade["candle_timestamp"])]
+            if future.empty:
+                continue
+
+            exit_price = None
+            exit_reason = None
+            for candle in future.sort_values("timestamp").to_dict("records"):
+                high = float(candle["high"])
+                low = float(candle["low"])
+                stop = float(trade["stop_loss"])
+                target = float(trade["take_profit"])
+                if trade["direction"] == "LONG":
+                    hit_stop = low <= stop
+                    hit_target = high >= target
+                else:
+                    hit_stop = high >= stop
+                    hit_target = low <= target
+
+                # Se TP e SL aparecem no mesmo candle, assume SL primeiro (conservador).
+                if hit_stop:
+                    exit_price, exit_reason = stop, "SL"
+                    break
+                if hit_target:
+                    exit_price, exit_reason = target, "TP"
+                    break
+
+            if exit_price is None:
+                continue
+
+            entry = float(trade["entry_price"])
+            qty = float(trade["quantity"])
+            if trade["direction"] == "LONG":
+                gross = (exit_price - entry) * qty
+            else:
+                gross = (entry - exit_price) * qty
+
+            entry_fee = float(trade["notional_usdt"]) * PAPER_FEE_RATE
+            exit_fee = (exit_price * qty) * PAPER_FEE_RATE
+            fees = entry_fee + exit_fee
+            net = gross - fees
+
+            supabase_request(
+                "PATCH",
+                "paper_trades",
+                params={"id": f"eq.{trade['id']}", "status": "eq.OPEN"},
+                payload={
+                    "status": "CLOSED",
+                    "exit_price": exit_price,
+                    "exit_reason": exit_reason,
+                    "closed_at": brasilia_now().tz_convert("UTC").isoformat(),
+                    "gross_pnl": gross,
+                    "fees_usdt": fees,
+                    "net_pnl": net,
+                },
+                prefer="return=minimal",
+            )
+            closed_count += 1
+        except Exception as exc:
+            messages.append(f"{trade.get('symbol', 'Ativo')}: erro ao monitorar ({exc}).")
+
+    return closed_count, messages
+
+
+def render_paper_trading_dashboard():
+    st.markdown("## VEXA — PAPER TRADING")
+    st.caption("Simulação com dados públicos. Independente de qualquer robô e sem envio de ordens.")
+
+    try:
+        equity, exposure, realized, trades = paper_equity_and_exposure()
+    except Exception as exc:
+        st.error(f"Paper Trading indisponível: {exc}")
+        return
+
+    if trades.empty:
+        closed = trades
+        opened = trades
+    else:
+        closed = trades[trades["status"] == "CLOSED"].copy()
+        opened = trades[trades["status"] == "OPEN"].copy()
+
+    wins = int((pd.to_numeric(closed.get("net_pnl", pd.Series(dtype=float)), errors="coerce") > 0).sum()) if not closed.empty else 0
+    losses = int((pd.to_numeric(closed.get("net_pnl", pd.Series(dtype=float)), errors="coerce") <= 0).sum()) if not closed.empty else 0
+    total_closed = len(closed)
+    win_rate = (wins / total_closed * 100) if total_closed else 0.0
+    gross_wins = pd.to_numeric(closed.loc[pd.to_numeric(closed["net_pnl"], errors="coerce") > 0, "net_pnl"], errors="coerce").sum() if total_closed else 0.0
+    gross_losses = abs(pd.to_numeric(closed.loc[pd.to_numeric(closed["net_pnl"], errors="coerce") < 0, "net_pnl"], errors="coerce").sum()) if total_closed else 0.0
+    profit_factor = gross_wins / gross_losses if gross_losses > 0 else (float("inf") if gross_wins > 0 else 0.0)
+    expectancy = realized / total_closed if total_closed else 0.0
+
+    if total_closed:
+        closed_sorted = closed.copy()
+        closed_sorted["net_pnl"] = pd.to_numeric(closed_sorted["net_pnl"], errors="coerce").fillna(0)
+        closed_sorted["risk_amount"] = pd.to_numeric(closed_sorted["risk_amount"], errors="coerce").replace(0, np.nan)
+        closed_sorted = closed_sorted.sort_values("closed_at")
+        closed_sorted["equity_curve"] = PAPER_INITIAL_CAPITAL + closed_sorted["net_pnl"].cumsum()
+        closed_sorted["running_peak"] = closed_sorted["equity_curve"].cummax()
+        drawdown_series = (closed_sorted["equity_curve"] - closed_sorted["running_peak"]) / closed_sorted["running_peak"] * 100
+        max_drawdown = abs(float(drawdown_series.min())) if not drawdown_series.empty else 0.0
+        average_r = float((closed_sorted["net_pnl"] / closed_sorted["risk_amount"]).replace([np.inf, -np.inf], np.nan).dropna().mean()) if closed_sorted["risk_amount"].notna().any() else 0.0
+    else:
+        max_drawdown = 0.0
+        average_r = 0.0
+
+    m1, m2, m3, m4, m5 = st.columns(5)
+    m1.metric("PATRIMÔNIO", f"{equity:.4f} USDT")
+    m2.metric("P&L REALIZADO", f"{realized:+.4f} USDT")
+    m3.metric("WIN RATE", f"{win_rate:.1f}%" if total_closed else "—")
+    m4.metric("OPERAÇÕES ABERTAS", len(opened))
+    m5.metric("PROFIT FACTOR LÍQUIDO", f"{profit_factor:.2f}" if np.isfinite(profit_factor) else "∞")
+
+    st.caption(
+        f"Capital inicial: {PAPER_INITIAL_CAPITAL:.2f} USDT | "
+        f"Risco-alvo: {PAPER_RISK_PCT*100:.1f}% por operação | "
+        f"Exposição aberta: {exposure:.4f} USDT | "
+        f"Taxa estimada: {PAPER_FEE_RATE*100:.2f}% por lado"
+    )
+
+    c1, c2, c3, c4, c5 = st.columns(5)
+    c1.metric("OPERAÇÕES ENCERRADAS", total_closed)
+    c2.metric("EXPECTÂNCIA LÍQUIDA", f"{expectancy:+.4f} USDT" if total_closed else "—")
+    c3.metric("VITÓRIAS / DERROTAS", f"{wins} / {losses}")
+    c4.metric("DRAWDOWN MÁXIMO", f"{max_drawdown:.2f}%" if total_closed else "—")
+    c5.metric("RETORNO MÉDIO (R)", f"{average_r:+.2f}R" if total_closed else "—")
+
+    if not trades.empty:
+        display = trades.copy()
+        for col in ("opened_at", "closed_at"):
+            if col in display:
+                display[col] = pd.to_datetime(display[col], utc=True, errors="coerce").dt.tz_convert(BR_TZ).dt.strftime("%d/%m/%Y %H:%M:%S")
+        display = display.rename(columns={
+            "exchange": "Corretora", "symbol": "Ativo", "direction": "Direção",
+            "status": "Status", "opened_at": "Abertura (Brasília)",
+            "entry_price": "Entrada", "stop_loss": "Stop Loss",
+            "take_profit": "Take Profit", "quantity": "Quantidade",
+            "notional_usdt": "Exposição (USDT)", "risk_amount": "Risco (USDT)",
+            "exit_price": "Saída", "exit_reason": "Motivo",
+            "closed_at": "Fechamento (Brasília)", "gross_pnl": "P&L bruto",
+            "fees_usdt": "Taxas", "net_pnl": "P&L líquido",
+            "signal_score": "Pontuação",
+        })
+        st.markdown("### Operações em andamento")
+        if opened.empty:
+            st.info("Nenhuma operação simulada aberta.")
+        else:
+            st.dataframe(display[display["Status"] == "OPEN"], use_container_width=True, hide_index=True)
+
+        st.markdown("### Histórico de operações")
+        if closed.empty:
+            st.info("Ainda não existem operações simuladas encerradas.")
+        else:
+            st.dataframe(display[display["Status"] == "CLOSED"], use_container_width=True, hide_index=True)
+            equity_curve = closed.copy()
+            equity_curve["net_pnl"] = pd.to_numeric(equity_curve["net_pnl"], errors="coerce").fillna(0)
+            equity_curve["closed_at"] = pd.to_datetime(equity_curve["closed_at"], utc=True, errors="coerce")
+            equity_curve = equity_curve.sort_values("closed_at")
+            equity_curve["equity"] = PAPER_INITIAL_CAPITAL + equity_curve["net_pnl"].cumsum()
+            fig = go.Figure()
+            fig.add_trace(go.Scatter(
+                x=equity_curve["closed_at"].dt.tz_convert(BR_TZ).dt.tz_localize(None),
+                y=equity_curve["equity"], mode="lines+markers", name="Patrimônio",
+                line={"color": "#D6B84A", "width": 2},
+            ))
+            fig.update_layout(
+                title="Evolução do patrimônio simulado",
+                template="plotly_dark", paper_bgcolor="#090909",
+                plot_bgcolor="#090909", font={"color": "#F5F5F5"},
+                xaxis_title="Horário de Brasília", yaxis_title="USDT",
+                height=320, margin={"l": 12, "r": 24, "t": 48, "b": 36},
+            )
+            st.plotly_chart(fig, use_container_width=True)
+    else:
+        st.info("Aguardando os primeiros sinais LONG/SHORT confirmados para iniciar as simulações.")
+
 def analyze_market(market):
     candles = add_indicators(get_candles(market))
     last = candles.iloc[-1]
@@ -729,7 +1065,16 @@ try:
 
     confirmed = df[df["signal"].isin(["LONG", "SHORT"])]
 
+    # Atualiza posições existentes antes de abrir novas simulações.
     supabase_ready = bool(get_supabase_config()[0] and get_supabase_config()[1])
+    if supabase_ready:
+        paper_closed_count, paper_close_messages = paper_close_open_trades()
+        paper_open_count, paper_open_messages = paper_open_confirmed_signals(confirmed)
+        if paper_closed_count:
+            st.caption(f"Paper Trading: {paper_closed_count} operação(ões) encerrada(s) neste ciclo.")
+        for paper_message in paper_close_messages + paper_open_messages:
+            st.warning(paper_message)
+
     if supabase_ready:
         try:
             saved_count = save_confirmed_opportunities(confirmed)
@@ -968,6 +1313,8 @@ try:
                         st.rerun()
         except Exception as db_error:
             st.warning(f"Não foi possível consultar o histórico Supabase: {db_error}")
+
+    render_paper_trading_dashboard()
 
     st.markdown("## PRÉ-OPORTUNIDADES")
     pre_df = df[df["opportunity_status"] == "PRÉ-OPORTUNIDADE"]
