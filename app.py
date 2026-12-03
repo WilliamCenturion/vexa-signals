@@ -492,6 +492,8 @@ def add_indicators(df):
     minus_di = 100 * minus_dm.ewm(alpha=1/14, adjust=False).mean() / atr_safe
     dx = 100 * (plus_di-minus_di).abs() / (plus_di+minus_di).replace(0, np.nan)
     d["adx"] = dx.ewm(alpha=1/14, adjust=False).mean().fillna(0)
+    d["plus_di"] = plus_di.fillna(0)
+    d["minus_di"] = minus_di.fillna(0)
     d["rvol"] = d["volume"] / d["volume"].shift(1).rolling(20).mean()
     return d
 
@@ -690,6 +692,9 @@ def paper_open_confirmed_signals(confirmed_frame):
             continue
 
         notional = quantity * entry
+        if not np.isfinite(notional) or notional <= 0:
+            continue
+
         actual_risk = quantity * distance
         if notional <= 0 or actual_risk <= 0:
             continue
@@ -948,6 +953,8 @@ def render_paper_trading_dashboard():
 
 def analyze_market(market):
     candles = add_indicators(get_candles(market))
+    if len(candles) < 205:
+        raise ValueError("Histórico insuficiente para validar EMA 200 e filtros.")
     last = candles.iloc[-1]
     prev = candles.iloc[-2]
     price = float(last["close"])
@@ -955,28 +962,65 @@ def analyze_market(market):
     rsi = float(last["rsi"])
     adx = float(last["adx"])
     rvol = float(last["rvol"]) if pd.notna(last["rvol"]) else 0.0
+    plus_di = float(last["plus_di"])
+    minus_di = float(last["minus_di"])
 
-    bull = (last.ema_9 > last.ema_21 > last.ema_50 > last.ema_200)
-    bear = (last.ema_9 < last.ema_21 < last.ema_50 < last.ema_200)
-    long_momentum = 52 <= rsi <= 70
-    short_momentum = 30 <= rsi <= 48
-    trend_strength = adx >= 20
-    volume_ok = rvol >= 1.2
+    # Filtros de qualidade: tendência, momentum, força, volume e confirmação.
+    bull = bool(last.ema_9 > last.ema_21 > last.ema_50 > last.ema_200)
+    bear = bool(last.ema_9 < last.ema_21 < last.ema_50 < last.ema_200)
 
-    score_long = (35 if bull else 0) + (20 if long_momentum else 0) + (25 if trend_strength else 0) + (20 if volume_ok else 0)
-    score_short = (35 if bear else 0) + (20 if short_momentum else 0) + (25 if trend_strength else 0) + (20 if volume_ok else 0)
+    long_momentum = 54 <= rsi <= 68
+    short_momentum = 32 <= rsi <= 46
+    trend_strength = adx >= 25
+    volume_ok = rvol >= 1.5
+
+    long_directional = plus_di > minus_di * 1.10
+    short_directional = minus_di > plus_di * 1.10
+    long_candle = price > float(last["open"]) and price > float(prev["high"])
+    short_candle = price < float(last["open"]) and price < float(prev["low"])
+
+    # Evita perseguir preço muito esticado em relação à EMA 21.
+    ema21_distance_atr = abs(price - float(last["ema_21"])) / atr if atr > 0 else np.inf
+    not_overextended = ema21_distance_atr <= 1.25
+
+    score_long = (
+        (25 if bull else 0)
+        + (15 if long_momentum else 0)
+        + (20 if trend_strength else 0)
+        + (15 if volume_ok else 0)
+        + (15 if long_directional else 0)
+        + (10 if long_candle else 0)
+    )
+    score_short = (
+        (25 if bear else 0)
+        + (15 if short_momentum else 0)
+        + (20 if trend_strength else 0)
+        + (15 if volume_ok else 0)
+        + (15 if short_directional else 0)
+        + (10 if short_candle else 0)
+    )
 
     signal = "AGUARDAR"
     direction_score = max(score_long, score_short)
-    if bull and long_momentum and trend_strength and volume_ok:
+
+    long_confirmed = all((
+        bull, long_momentum, trend_strength, volume_ok,
+        long_directional, long_candle, not_overextended
+    ))
+    short_confirmed = all((
+        bear, short_momentum, trend_strength, volume_ok,
+        short_directional, short_candle, not_overextended
+    ))
+
+    if long_confirmed:
         signal, direction_score = "LONG", score_long
-    elif bear and short_momentum and trend_strength and volume_ok:
+    elif short_confirmed:
         signal, direction_score = "SHORT", score_short
 
     opportunity = "SEM CONFLUÊNCIA"
     if signal in ("LONG", "SHORT"):
         opportunity = "CONFIRMADO"
-    elif direction_score >= 75:
+    elif direction_score >= 65:
         opportunity = "PRÉ-OPORTUNIDADE"
 
     entry = sl = tp = np.nan
