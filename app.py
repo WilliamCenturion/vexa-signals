@@ -1138,7 +1138,7 @@ try:
     df = df.sort_values(["opportunity_status", "signal_score"],
                         ascending=[True, False])
     # Explicit priority order for stable ranking.
-    order = {"CONFIRMADO": 0, "PRÉ-OPORTUNIDADE": 1, "SEM CONFLUÊNCIA": 2}
+    order = {"CONFIRMADO": 0, "EM FORMAÇÃO": 1, "SEM SINAL": 2}
     df["_priority"] = df["opportunity_status"].map(order).fillna(3)
     df = df.sort_values(["_priority", "signal_score"], ascending=[True, False]).drop(columns="_priority")
 
@@ -1165,7 +1165,7 @@ try:
         st.info("Configure SUPABASE_URL e SUPABASE_SECRET_KEY nos Secrets do Streamlit para ativar o histórico permanente.")
     longs = int((df["signal"] == "LONG").sum())
     shorts = int((df["signal"] == "SHORT").sum())
-    pre = int((df["opportunity_status"] == "PRÉ-OPORTUNIDADE").sum())
+    pre = int((df["opportunity_status"] == "EM FORMAÇÃO").sum())
 
     st.markdown("## VEXA — MARKET CHARTS")
     chart_market_options = (
@@ -1226,7 +1226,7 @@ try:
     c1.metric("MERCADOS ANALISADOS", len(df))
     c2.metric("LONG", longs)
     c3.metric("SHORT", shorts)
-    c4.metric("PRÉ-OPORTUNIDADES", pre)
+    c4.metric("EM FORMAÇÃO", pre)
     c5.metric("FALHAS", len(errors))
 
     with st.expander("⚙️ FILTROS AVANÇADOS", expanded=False):
