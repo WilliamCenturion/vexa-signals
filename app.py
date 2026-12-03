@@ -1084,11 +1084,11 @@ def analyze_market(market):
     opportunity = "SEM SINAL"
     if signal in ("LONG", "SHORT"):
         opportunity = "CONFIRMADO"
-    elif direction_score >= 55:
-        opportunity = "EM FORMAÇÃO"
     elif not not_chasing and max(score_long, score_short) >= 45:
         opportunity = "BLOQUEADO — ENTRADA ESTICADA"
         setup_type = "ANTI-FOMO"
+    elif direction_score >= 55:
+        opportunity = "EM FORMAÇÃO"
 
     entry = sl = tp = np.nan
     if signal == "LONG" and atr > 0:
