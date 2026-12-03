@@ -7,6 +7,7 @@ import pandas as pd
 import requests
 import streamlit as st
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 
 # Horário oficial de Brasília (UTC-3).
 BR_TZ = ZoneInfo("America/Sao_Paulo")
@@ -99,7 +100,9 @@ small { color:#B7A96B !important; }
 BASE_HL = "https://api.hyperliquid.xyz/info"
 BASE_BG = "https://api.bitget.com"
 HEADERS = {"User-Agent": "VEXA-Signals", "Accept": "application/json"}
-TIMEFRAME = "15m"
+TIMEFRAME = "5m"  # granularidade usada pelo Paper Trading e pelo histórico
+SCANNER_CONTEXT_TIMEFRAME = "15m"
+ENTRY_TIMEFRAME = "5m"
 MAX_MARKETS = 81
 MIN_VOLUME_USD = 10_000_000
 CANDLE_LIMIT = 500
@@ -116,7 +119,7 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
-st.caption("HYPERLIQUID + BITGET | SCANNER 15M")
+st.caption("HYPERLIQUID + BITGET | CONTEXTO 15M + ENTRADA 5M")
 st.markdown(
     """
     <div class="vexa-notice">
@@ -130,28 +133,8 @@ st.markdown(
 )
 
 CHART_TIMEFRAMES = ["5m", "15m", "1h", "4h", "1d"]
-if "vexa_chart_tf_top" not in st.session_state:
-    st.session_state["vexa_chart_tf_top"] = "15m"
 if "vexa_chart_tf_inline" not in st.session_state:
-    st.session_state["vexa_chart_tf_inline"] = st.session_state["vexa_chart_tf_top"]
-
-
-def _sync_chart_tf_from_top():
-    st.session_state["vexa_chart_tf_inline"] = st.session_state["vexa_chart_tf_top"]
-
-
-def _sync_chart_tf_from_inline():
-    st.session_state["vexa_chart_tf_top"] = st.session_state["vexa_chart_tf_inline"]
-
-
-st.caption("ATALHO RÁPIDO — PERÍODO DO GRÁFICO")
-st.segmented_control(
-    "Período rápido",
-    options=CHART_TIMEFRAMES,
-    key="vexa_chart_tf_top",
-    on_change=_sync_chart_tf_from_top,
-    label_visibility="collapsed",
-)
+    st.session_state["vexa_chart_tf_inline"] = "15m"
 
 
 @st.cache_data(ttl=60, show_spinner=False)
@@ -316,7 +299,7 @@ def get_chart_candles(exchange, symbol, chart_timeframe="15m", anchor_ms=None,
         params = {
             "symbol": symbol,
             "productType": "USDT-FUTURES",
-            "granularity": "15m",
+            "granularity": {"5m": "5m", "15m": "15m", "1h": "1H", "4h": "4H", "1d": "1D"}.get(chart_timeframe, "15m"),
             "startTime": str(start_ms),
             "endTime": str(end_ms),
             "limit": "300",
@@ -362,7 +345,7 @@ def get_chart_candles(exchange, symbol, chart_timeframe="15m", anchor_ms=None,
 
 def render_candlestick_chart(candles, title, entry=None, stop_loss=None,
                              take_profit=None, signal_timestamp=None,
-                             height=330):
+                             height=560):
     if candles.empty:
         st.info("Não há candles disponíveis para este gráfico.")
         return
@@ -378,92 +361,96 @@ def render_candlestick_chart(candles, title, entry=None, stop_loss=None,
             span=period, adjust=False
         ).mean()
 
-    fig = go.Figure()
+    colors = np.where(chart["close"] >= chart["open"], "#16A36A", "#E05252")
+    fig = make_subplots(
+        rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.025,
+        row_heights=[0.68, 0.17, 0.15],
+        subplot_titles=(title, "Volume", "RSI 14"),
+    )
     fig.add_trace(go.Candlestick(
-        x=chart["time"],
-        open=chart["open"],
-        high=chart["high"],
-        low=chart["low"],
-        close=chart["close"],
-        name="Preço",
-        increasing_line_color="#16A36A",
-        decreasing_line_color="#E05252",
-    ))
-    for period, color in ((9, "#F5C518"), (21, "#4DA3FF"), (50, "#B58AE8"), (200, "#E08B45")):
+        x=chart["time"], open=chart["open"], high=chart["high"],
+        low=chart["low"], close=chart["close"], name="Preço",
+        increasing_line_color="#16A36A", decreasing_line_color="#E05252",
+    ), row=1, col=1)
+
+    for period, color in ((9, "#F5C518"), (21, "#4DA3FF"),
+                          (50, "#B58AE8"), (200, "#E08B45")):
         fig.add_trace(go.Scatter(
-            x=chart["time"],
-            y=chart[f"ema_{period}"],
-            mode="lines",
-            name=f"EMA {period}",
-            line={"width": 1, "color": color},
-        ))
+            x=chart["time"], y=chart[f"ema_{period}"],
+            mode="lines", name=f"EMA {period}",
+            line={"width": 1.25, "color": color},
+        ), row=1, col=1)
+
+    fig.add_trace(go.Bar(
+        x=chart["time"], y=chart["volume"], name="Volume",
+        marker_color=colors, opacity=0.75,
+    ), row=2, col=1)
+
+    delta = chart["close"].diff()
+    gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False).mean()
+    loss = (-delta.clip(upper=0)).ewm(alpha=1/14, adjust=False).mean()
+    rs = gain / loss.replace(0, np.nan)
+    chart["rsi"] = (100 - 100 / (1 + rs)).fillna(50)
+    fig.add_trace(go.Scatter(
+        x=chart["time"], y=chart["rsi"], mode="lines",
+        name="RSI 14", line={"color": "#B58AE8", "width": 1.4},
+    ), row=3, col=1)
+    fig.add_hline(y=70, line_dash="dot", line_color="#E05252",
+                  opacity=0.65, row=3, col=1)
+    fig.add_hline(y=30, line_dash="dot", line_color="#16A36A",
+                  opacity=0.65, row=3, col=1)
 
     levels = [
         (entry, "Entrada", "#F5C518"),
-        (stop_loss, "Stop Loss", "#E05252"),
-        (take_profit, "Take Profit", "#16A36A"),
+        (stop_loss, "Stop", "#E05252"),
+        (take_profit, "Alvo", "#16A36A"),
     ]
     for value, label, color in levels:
         if value is not None and pd.notna(value):
             fig.add_hline(
-                y=float(value),
-                line_dash="dash",
-                line_color=color,
-                annotation_text=label,
-                annotation_position="left",
+                y=float(value), line_dash="dash", line_color=color,
+                annotation_text=label, annotation_position="left",
+                row=1, col=1,
             )
 
     if signal_timestamp is not None:
         signal_time = (
             pd.to_datetime(int(signal_timestamp), unit="ms", utc=True)
-            .tz_convert(BR_TZ)
-            .tz_localize(None)
+            .tz_convert(BR_TZ).tz_localize(None)
         )
         fig.add_vline(
-            x=signal_time,
-            line_dash="dot",
-            line_color="#FFFFFF",
-            annotation_text="Sinal",
-            annotation_position="top left",
+            x=signal_time, line_dash="dot", line_color="#FFFFFF",
+            annotation_text="Sinal", annotation_position="top left",
         )
 
     fig.update_layout(
-        title=title,
-        template="plotly_dark",
-        paper_bgcolor="#090909",
-        plot_bgcolor="#090909",
-        font={"color": "#F5F5F5"},
-        height=height,
-        margin={"l": 12, "r": 72, "t": 58, "b": 42},
-        dragmode="pan",
-        hovermode="x unified",
-        legend={"orientation": "h", "y": 1.08, "x": 0},
-        xaxis={
-            "showgrid": True,
-            "gridcolor": "#252525",
-            "title": "Horário de Brasília (UTC−3)",
-            "rangeslider": {"visible": True, "thickness": 0.07},
-        },
-        yaxis={"showgrid": True, "gridcolor": "#252525", "side": "right"},
+        template="plotly_dark", paper_bgcolor="#090909",
+        plot_bgcolor="#090909", font={"color": "#F5F5F5"},
+        height=height, margin={"l": 12, "r": 72, "t": 58, "b": 38},
+        dragmode="pan", hovermode="x unified",
+        legend={"orientation": "h", "y": 1.04, "x": 0},
+        bargap=0.12,
     )
+    fig.update_xaxes(showgrid=True, gridcolor="#252525", rangeslider_visible=False)
+    fig.update_yaxes(showgrid=True, gridcolor="#252525", side="right", row=1, col=1)
+    fig.update_yaxes(showgrid=False, side="right", row=2, col=1)
+    fig.update_yaxes(showgrid=True, gridcolor="#252525", range=[0, 100],
+                     side="right", row=3, col=1)
+    fig.update_xaxes(title_text="Horário de Brasília (UTC−3)", row=3, col=1)
+
     st.plotly_chart(
-        fig,
-        use_container_width=True,
+        fig, use_container_width=True,
         config={
-            "displayModeBar": True,
-            "displaylogo": False,
-            "scrollZoom": True,
-            "doubleClick": "reset",
+            "displayModeBar": True, "displaylogo": False,
+            "scrollZoom": True, "doubleClick": "reset",
             "modeBarButtonsToRemove": ["select2d", "lasso2d", "toggleSpikelines"],
             "toImageButtonOptions": {
-                "format": "png",
-                "filename": "vexa-chart",
-                "height": 900,
-                "width": 1600,
-                "scale": 2,
+                "format": "png", "filename": "vexa-chart",
+                "height": 1000, "width": 1600, "scale": 2,
             },
         },
     )
+
 
 
 def add_indicators(df):
@@ -951,12 +938,32 @@ def render_paper_trading_dashboard():
     else:
         st.info("Aguardando os primeiros sinais LONG/SHORT confirmados para iniciar as simulações.")
 
+def get_recent_closed_candles(exchange, symbol, timeframe, bars):
+    """Carrega candles fechados para análise multi-timeframe."""
+    now_ms = int(time.time() * 1000)
+    return get_chart_candles(
+        exchange, symbol, chart_timeframe=timeframe,
+        anchor_ms=now_ms, bars_before=bars, bars_after=0,
+    )
+
+
 def analyze_market(market):
-    candles = add_indicators(get_candles(market))
-    if len(candles) < 205:
-        raise ValueError("Histórico insuficiente para validar EMA 200 e filtros.")
-    last = candles.iloc[-1]
-    prev = candles.iloc[-2]
+    # Contexto de tendência em 15m e gatilho de entrada em 5m.
+    context = get_recent_closed_candles(
+        market["exchange"], market["symbol"], SCANNER_CONTEXT_TIMEFRAME, 260
+    )
+    trigger = get_recent_closed_candles(
+        market["exchange"], market["symbol"], ENTRY_TIMEFRAME, 180
+    )
+    if len(context) < 205 or len(trigger) < 60:
+        raise ValueError("Histórico insuficiente para análise 15m + gatilho 5m.")
+
+    context = add_indicators(context)
+    trigger = add_indicators(trigger)
+    trend = context.iloc[-1]
+    last = trigger.iloc[-1]
+    prev = trigger.iloc[-2]
+
     price = float(last["close"])
     atr = float(last["atr"])
     rsi = float(last["rsi"])
@@ -965,69 +972,89 @@ def analyze_market(market):
     plus_di = float(last["plus_di"])
     minus_di = float(last["minus_di"])
 
-    # Filtros de qualidade: tendência, momentum, força, volume e confirmação.
-    bull = bool(last.ema_9 > last.ema_21 > last.ema_50 > last.ema_200)
-    bear = bool(last.ema_9 < last.ema_21 < last.ema_50 < last.ema_200)
+    # A direção nasce do contexto de 15m; o 5m só libera entrada com retomada.
+    bull_context = bool(
+        trend["ema_9"] > trend["ema_21"]
+        and trend["close"] > trend["ema_50"]
+    )
+    bear_context = bool(
+        trend["ema_9"] < trend["ema_21"]
+        and trend["close"] < trend["ema_50"]
+    )
 
-    long_momentum = 54 <= rsi <= 68
-    short_momentum = 32 <= rsi <= 46
-    trend_strength = adx >= 25
-    volume_ok = rvol >= 1.5
+    long_trigger = bool(
+        price > float(last["ema_9"])
+        and (
+            float(prev["close"]) <= float(prev["ema_9"])
+            or price > float(prev["high"])
+        )
+        and price > float(last["open"])
+    )
+    short_trigger = bool(
+        price < float(last["ema_9"])
+        and (
+            float(prev["close"]) >= float(prev["ema_9"])
+            or price < float(prev["low"])
+        )
+        and price < float(last["open"])
+    )
 
-    long_directional = plus_di > minus_di * 1.10
-    short_directional = minus_di > plus_di * 1.10
-    long_candle = price > float(last["open"]) and price > float(prev["high"])
-    short_candle = price < float(last["open"]) and price < float(prev["low"])
+    long_momentum = 48 <= rsi <= 72
+    short_momentum = 28 <= rsi <= 52
+    trend_strength = adx >= 16
+    volume_ok = rvol >= 0.90
+    long_directional = plus_di > minus_di
+    short_directional = minus_di > plus_di
 
-    # Evita perseguir preço muito esticado em relação à EMA 21.
-    ema21_distance_atr = abs(price - float(last["ema_21"])) / atr if atr > 0 else np.inf
-    not_overextended = ema21_distance_atr <= 1.25
+    ema21_distance_atr = (
+        abs(price - float(last["ema_21"])) / atr if atr > 0 else np.inf
+    )
+    not_overextended = ema21_distance_atr <= 1.8
 
     score_long = (
-        (25 if bull else 0)
+        (30 if bull_context else 0)
+        + (25 if long_trigger else 0)
         + (15 if long_momentum else 0)
-        + (20 if trend_strength else 0)
-        + (15 if volume_ok else 0)
-        + (15 if long_directional else 0)
-        + (10 if long_candle else 0)
+        + (10 if trend_strength else 0)
+        + (10 if volume_ok else 0)
+        + (10 if long_directional else 0)
     )
     score_short = (
-        (25 if bear else 0)
+        (30 if bear_context else 0)
+        + (25 if short_trigger else 0)
         + (15 if short_momentum else 0)
-        + (20 if trend_strength else 0)
-        + (15 if volume_ok else 0)
-        + (15 if short_directional else 0)
-        + (10 if short_candle else 0)
+        + (10 if trend_strength else 0)
+        + (10 if volume_ok else 0)
+        + (10 if short_directional else 0)
     )
+
+    long_confirmed = all((
+        bull_context, long_trigger, long_momentum, trend_strength,
+        volume_ok, long_directional, not_overextended,
+    ))
+    short_confirmed = all((
+        bear_context, short_trigger, short_momentum, trend_strength,
+        volume_ok, short_directional, not_overextended,
+    ))
 
     signal = "AGUARDAR"
     direction_score = max(score_long, score_short)
-
-    long_confirmed = all((
-        bull, long_momentum, trend_strength, volume_ok,
-        long_directional, long_candle, not_overextended
-    ))
-    short_confirmed = all((
-        bear, short_momentum, trend_strength, volume_ok,
-        short_directional, short_candle, not_overextended
-    ))
-
-    if long_confirmed:
+    if long_confirmed and score_long >= 75:
         signal, direction_score = "LONG", score_long
-    elif short_confirmed:
+    elif short_confirmed and score_short >= 75:
         signal, direction_score = "SHORT", score_short
 
-    opportunity = "SEM CONFLUÊNCIA"
+    opportunity = "SEM SINAL"
     if signal in ("LONG", "SHORT"):
         opportunity = "CONFIRMADO"
-    elif direction_score >= 65:
-        opportunity = "PRÉ-OPORTUNIDADE"
+    elif direction_score >= 55:
+        opportunity = "EM FORMAÇÃO"
 
     entry = sl = tp = np.nan
     if signal == "LONG" and atr > 0:
-        entry, sl, tp = price, price - SL_ATR*atr, price + TP_ATR*atr
+        entry, sl, tp = price, price - 1.2 * atr, price + 1.8 * atr
     elif signal == "SHORT" and atr > 0:
-        entry, sl, tp = price, price + SL_ATR*atr, price - TP_ATR*atr
+        entry, sl, tp = price, price + 1.2 * atr, price - 1.8 * atr
 
     return {
         **market,
@@ -1040,10 +1067,13 @@ def analyze_market(market):
         "stop_loss": sl,
         "take_profit": tp,
         "atr": atr,
-        "risk_reward": "1:2" if signal in ("LONG", "SHORT") else "—",
+        "risk_reward": "1:1.5" if signal in ("LONG", "SHORT") else "—",
         "rsi": rsi, "adx": adx, "rvol": rvol,
+        "context_15m": "ALTA" if bull_context else ("BAIXA" if bear_context else "LATERAL"),
         "candle_timestamp": int(last["timestamp"]),
     }
+
+
 
 with st.sidebar:
     st.markdown("### VEXA PARTNERS")
@@ -1171,7 +1201,6 @@ try:
             "Período no gráfico",
             options=CHART_TIMEFRAMES,
             key="vexa_chart_tf_inline",
-            on_change=_sync_chart_tf_from_inline,
             label_visibility="collapsed",
         )
         market_chart_timeframe = st.session_state["vexa_chart_tf_inline"]
@@ -1222,7 +1251,7 @@ try:
     ].copy()
 
     display_cols = [
-        "exchange","symbol","signal","opportunity_status","signal_score",
+        "exchange","symbol","signal","opportunity_status","signal_score","context_15m",
         "price","volume_24h_usd","funding_rate","rsi","adx","rvol",
         "entry","stop_loss","take_profit","risk_reward"
     ]
@@ -1234,7 +1263,7 @@ try:
         st.info("Nenhuma oportunidade confirmada neste ciclo.")
     else:
         st.dataframe(confirmed[[
-            "exchange","symbol","signal","signal_score","price",
+            "exchange","symbol","signal","signal_score","context_15m","price",
             "entry","stop_loss","take_profit","atr","risk_reward",
             "rsi","adx","rvol"
         ]], use_container_width=True, hide_index=True)
@@ -1365,10 +1394,10 @@ try:
 
     render_paper_trading_dashboard()
 
-    st.markdown("## PRÉ-OPORTUNIDADES")
-    pre_df = df[df["opportunity_status"] == "PRÉ-OPORTUNIDADE"]
+    st.markdown("## SINAIS EM FORMAÇÃO")
+    pre_df = df[df["opportunity_status"] == "EM FORMAÇÃO"]
     if pre_df.empty:
-        st.info("Nenhuma pré-oportunidade neste ciclo.")
+        st.info("Nenhum sinal em formação neste ciclo.")
     else:
         st.dataframe(pre_df[[
             "exchange","symbol","score_long","score_short","signal_score",
@@ -1379,7 +1408,7 @@ try:
         with st.expander(f"Detalhes das {len(errors)} falhas"):
             st.dataframe(pd.DataFrame(errors), use_container_width=True, hide_index=True)
 
-    st.caption("Entrada é preço de referência do último candle fechado, não preço garantido de execução. TP/SL são níveis teóricos por ATR (1,5x / 3x). Sinais não são recomendação financeira.")
+    st.caption("Contexto direcional: candle fechado de 15m. Gatilho: candle fechado de 5m. Entrada é preço de referência; stop e alvo são níveis técnicos por ATR (1,2x / 1,8x), não garantias de execução. ROI depende da alavancagem efetivamente utilizada. Sinais são analíticos, não recomendações financeiras.")
 except Exception as exc:
     st.error(f"Falha ao carregar o VEXA: {exc}")
     st.info("Tente atualizar a aplicação. Se o erro persistir, envie a mensagem completa.")
