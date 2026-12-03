@@ -611,6 +611,7 @@ def confirm_opportunity(opportunity_id):
 # ============================================================
 PAPER_INITIAL_CAPITAL = 20.0
 PAPER_RISK_PCT = 0.02
+PAPER_MAX_EXPOSURE_PCT = 0.33  # exposição máxima por operação: 33% do patrimônio
 PAPER_FEE_RATE = 0.0005  # estimativa: 0,05% por lado
 PAPER_MAX_OPEN_TRADES = 10
 
@@ -676,12 +677,15 @@ def paper_open_confirmed_signals(confirmed_frame):
         ):
             continue
 
-        # Risco de 2% do patrimônio; tamanho limitado ao capital livre (sem alavancagem).
+        # Risco-alvo de 2%, com limite de 33% de exposição por operação.
+        # Também respeita o capital ainda não comprometido; sem alavancagem.
         risk_budget = equity * PAPER_RISK_PCT
+        max_exposure_per_trade = equity * PAPER_MAX_EXPOSURE_PCT
         available_capital = max(0.0, equity - exposure)
         quantity_by_risk = risk_budget / distance
         quantity_by_cash = available_capital / entry
-        quantity = min(quantity_by_risk, quantity_by_cash)
+        quantity_by_exposure = max_exposure_per_trade / entry
+        quantity = min(quantity_by_risk, quantity_by_cash, quantity_by_exposure)
         if not np.isfinite(quantity) or quantity <= 0:
             continue
 
@@ -881,6 +885,7 @@ def render_paper_trading_dashboard():
     st.caption(
         f"Capital inicial: {PAPER_INITIAL_CAPITAL:.2f} USDT | "
         f"Risco-alvo: {PAPER_RISK_PCT*100:.1f}% por operação | "
+        f"Exposição máxima por operação: {PAPER_MAX_EXPOSURE_PCT*100:.0f}% do patrimônio | "
         f"Exposição aberta: {exposure:.4f} USDT | "
         f"Taxa estimada: {PAPER_FEE_RATE*100:.2f}% por lado"
     )
