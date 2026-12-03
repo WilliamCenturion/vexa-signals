@@ -948,7 +948,7 @@ def get_recent_closed_candles(exchange, symbol, timeframe, bars):
 
 
 def analyze_market(market):
-    # Contexto de tendência em 15m e gatilho de entrada em 5m.
+    # Contexto de tendência em 15m e gatilho de pullback em 5m.
     context = get_recent_closed_candles(
         market["exchange"], market["symbol"], SCANNER_CONTEXT_TIMEFRAME, 260
     )
@@ -966,13 +966,15 @@ def analyze_market(market):
 
     price = float(last["close"])
     atr = float(last["atr"])
+    atr_ref = float(prev["atr"]) if pd.notna(prev["atr"]) else atr
     rsi = float(last["rsi"])
     adx = float(last["adx"])
     rvol = float(last["rvol"]) if pd.notna(last["rvol"]) else 0.0
     plus_di = float(last["plus_di"])
     minus_di = float(last["minus_di"])
 
-    # A direção nasce do contexto de 15m; o 5m só libera entrada com retomada.
+    # 15m define o contexto. Não exige EMA 200 alinhada para não atrasar
+    # retomadas iniciais, mas exige direção das médias curtas e preço/EMA 50.
     bull_context = bool(
         trend["ema_9"] > trend["ema_21"]
         and trend["close"] > trend["ema_50"]
@@ -982,46 +984,77 @@ def analyze_market(market):
         and trend["close"] < trend["ema_50"]
     )
 
-    long_trigger = bool(
-        price > float(last["ema_9"])
-        and (
-            float(prev["close"]) <= float(prev["ema_9"])
-            or price > float(prev["high"])
-        )
-        and price > float(last["open"])
+    # Pullback: preço retorna à região EMA 9/21 e o candle fechado retoma
+    # a direção. Não compra/vende apenas porque rompeu a máxima/mínima anterior.
+    ema9 = float(last["ema_9"])
+    ema21 = float(last["ema_21"])
+    prev_ema9 = float(prev["ema_9"])
+    prev_ema21 = float(prev["ema_21"])
+
+    long_pullback_touch = (
+        float(last["low"]) <= ema9 + 0.15 * atr_ref
+        or float(last["low"]) <= ema21 + 0.20 * atr_ref
+        or float(prev["low"]) <= prev_ema9 + 0.15 * atr_ref
+        or float(prev["low"]) <= prev_ema21 + 0.20 * atr_ref
     )
-    short_trigger = bool(
-        price < float(last["ema_9"])
-        and (
-            float(prev["close"]) >= float(prev["ema_9"])
-            or price < float(prev["low"])
-        )
-        and price < float(last["open"])
+    short_pullback_touch = (
+        float(last["high"]) >= ema9 - 0.15 * atr_ref
+        or float(last["high"]) >= ema21 - 0.20 * atr_ref
+        or float(prev["high"]) >= prev_ema9 - 0.15 * atr_ref
+        or float(prev["high"]) >= prev_ema21 - 0.20 * atr_ref
     )
 
-    long_momentum = 48 <= rsi <= 72
-    short_momentum = 28 <= rsi <= 52
-    trend_strength = adx >= 16
-    volume_ok = rvol >= 0.90
+    candle_range = max(0.0, float(last["high"]) - float(last["low"]))
+    candle_range_atr = candle_range / atr_ref if atr_ref > 0 else np.inf
+    ema9_distance_atr = abs(price - ema9) / atr_ref if atr_ref > 0 else np.inf
+    ema21_distance_atr = abs(price - ema21) / atr_ref if atr_ref > 0 else np.inf
+
+    candle_position = (
+        (price - float(last["low"])) / candle_range
+        if candle_range > 0 else 0.5
+    )
+    bullish_close = (
+        price > float(last["open"])
+        and price > ema9
+        and candle_position >= 0.62
+    )
+    bearish_close = (
+        price < float(last["open"])
+        and price < ema9
+        and candle_position <= 0.38
+    )
+
+    # Anti-FOMO: bloqueia candle de expansão e entrada muito afastada
+    # das médias rápidas. Usa ATR do candle anterior para não deixar
+    # a própria vela grande aumentar artificialmente a tolerância.
+    not_chasing = (
+        candle_range_atr <= 1.60
+        and ema9_distance_atr <= 0.85
+        and ema21_distance_atr <= 1.35
+    )
+
+    long_trigger = bool(long_pullback_touch and bullish_close and not_chasing)
+    short_trigger = bool(short_pullback_touch and bearish_close and not_chasing)
+
+    # Momentum com faixas mais amplas, mas sem perseguir extremos.
+    long_momentum = 45 <= rsi <= 70
+    short_momentum = 30 <= rsi <= 55
+    trend_strength = adx >= 14
+    volume_ok = rvol >= 0.75
     long_directional = plus_di > minus_di
     short_directional = minus_di > plus_di
 
-    ema21_distance_atr = (
-        abs(price - float(last["ema_21"])) / atr if atr > 0 else np.inf
-    )
-    not_overextended = ema21_distance_atr <= 1.8
-
     score_long = (
-        (30 if bull_context else 0)
-        + (25 if long_trigger else 0)
+        (25 if bull_context else 0)
+        + (30 if long_trigger else 0)
         + (15 if long_momentum else 0)
         + (10 if trend_strength else 0)
         + (10 if volume_ok else 0)
         + (10 if long_directional else 0)
     )
     score_short = (
-        (30 if bear_context else 0)
-        + (25 if short_trigger else 0)
+        (25 if bear_context else 0)
+        + (30 if short_trigger else 0)
         + (15 if short_momentum else 0)
         + (10 if trend_strength else 0)
         + (10 if volume_ok else 0)
@@ -1030,25 +1063,32 @@ def analyze_market(market):
 
     long_confirmed = all((
         bull_context, long_trigger, long_momentum, trend_strength,
-        volume_ok, long_directional, not_overextended,
+        volume_ok, long_directional,
     ))
     short_confirmed = all((
         bear_context, short_trigger, short_momentum, trend_strength,
-        volume_ok, short_directional, not_overextended,
+        volume_ok, short_directional,
     ))
 
     signal = "AGUARDAR"
     direction_score = max(score_long, score_short)
+    setup_type = "SEM SETUP"
+
     if long_confirmed and score_long >= 75:
         signal, direction_score = "LONG", score_long
+        setup_type = "PULLBACK + RETOMADA"
     elif short_confirmed and score_short >= 75:
         signal, direction_score = "SHORT", score_short
+        setup_type = "PULLBACK + RETOMADA"
 
     opportunity = "SEM SINAL"
     if signal in ("LONG", "SHORT"):
         opportunity = "CONFIRMADO"
     elif direction_score >= 55:
         opportunity = "EM FORMAÇÃO"
+    elif not not_chasing and max(score_long, score_short) >= 45:
+        opportunity = "BLOQUEADO — ENTRADA ESTICADA"
+        setup_type = "ANTI-FOMO"
 
     entry = sl = tp = np.nan
     if signal == "LONG" and atr > 0:
@@ -1060,6 +1100,7 @@ def analyze_market(market):
         **market,
         "signal": signal,
         "opportunity_status": opportunity,
+        "setup_type": setup_type,
         "signal_score": int(direction_score),
         "score_long": int(score_long),
         "score_short": int(score_short),
@@ -1067,11 +1108,15 @@ def analyze_market(market):
         "stop_loss": sl,
         "take_profit": tp,
         "atr": atr,
+        "ema9_distance_atr": float(ema9_distance_atr),
+        "ema21_distance_atr": float(ema21_distance_atr),
+        "candle_range_atr": float(candle_range_atr),
         "risk_reward": "1:1.5" if signal in ("LONG", "SHORT") else "—",
         "rsi": rsi, "adx": adx, "rvol": rvol,
         "context_15m": "ALTA" if bull_context else ("BAIXA" if bear_context else "LATERAL"),
         "candle_timestamp": int(last["timestamp"]),
     }
+
 
 
 
@@ -1251,8 +1296,8 @@ try:
     ].copy()
 
     display_cols = [
-        "exchange","symbol","signal","opportunity_status","signal_score","context_15m",
-        "price","volume_24h_usd","funding_rate","rsi","adx","rvol",
+        "exchange","symbol","signal","opportunity_status","setup_type","signal_score","context_15m",
+        "ema21_distance_atr","candle_range_atr","price","volume_24h_usd","funding_rate","rsi","adx","rvol",
         "entry","stop_loss","take_profit","risk_reward"
     ]
     st.markdown("## VEXA — MARKET SCANNER")
@@ -1263,7 +1308,7 @@ try:
         st.info("Nenhuma oportunidade confirmada neste ciclo.")
     else:
         st.dataframe(confirmed[[
-            "exchange","symbol","signal","signal_score","context_15m","price",
+            "exchange","symbol","signal","setup_type","signal_score","context_15m","ema21_distance_atr","candle_range_atr","price",
             "entry","stop_loss","take_profit","atr","risk_reward",
             "rsi","adx","rvol"
         ]], use_container_width=True, hide_index=True)
@@ -1400,15 +1445,15 @@ try:
         st.info("Nenhum sinal em formação neste ciclo.")
     else:
         st.dataframe(pre_df[[
-            "exchange","symbol","score_long","score_short","signal_score",
-            "rsi","adx","rvol"
+            "exchange","symbol","setup_type","score_long","score_short","signal_score",
+            "ema21_distance_atr","candle_range_atr","rsi","adx","rvol"
         ]], use_container_width=True, hide_index=True)
 
     if errors:
         with st.expander(f"Detalhes das {len(errors)} falhas"):
             st.dataframe(pd.DataFrame(errors), use_container_width=True, hide_index=True)
 
-    st.caption("Contexto direcional: candle fechado de 15m. Gatilho: candle fechado de 5m. Entrada é preço de referência; stop e alvo são níveis técnicos por ATR (1,2x / 1,8x), não garantias de execução. ROI depende da alavancagem efetivamente utilizada. Sinais são analíticos, não recomendações financeiras.")
+    st.caption("Contexto direcional: candle fechado de 15m. Gatilho: pullback e retomada em candle fechado de 5m. O filtro Anti-FOMO bloqueia candles muito expandidos ou preço distante das EMAs 9/21. Entrada é preço de referência; stop e alvo são níveis técnicos por ATR (1,2x / 1,8x), não garantias de execução. ROI depende da alavancagem efetivamente utilizada. Sinais são analíticos, não recomendações financeiras.")
 except Exception as exc:
     st.error(f"Falha ao carregar o VEXA: {exc}")
     st.info("Tente atualizar a aplicação. Se o erro persistir, envie a mensagem completa.")
