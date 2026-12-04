@@ -1292,12 +1292,12 @@ try:
                 }
                 bg, fg, arrow = palette.get(str(value), ("#252932", "#cbd5e1", "•"))
                 return (
-                    f'<div style="background:{bg};color:{fg};padding:7px 5px;'
-                    f'border-radius:7px;text-align:center;font-size:12px;font-weight:700;">'
+                    f'<div style="background:{bg};color:{fg};padding:5px 3px;'
+                    f'border-radius:6px;text-align:center;font-size:10px;font-weight:700;">'
                     f'{arrow} {value}</div>'
                 )
 
-            card_cols = st.columns(2, gap="medium")
+            card_cols = st.columns(3, gap="small")
             for index, (_, row) in enumerate(cards_view.iterrows()):
                 with card_cols[index % 2]:
                     with st.container(border=True):
@@ -1329,34 +1329,34 @@ try:
                         with head_left:
                             st.markdown(
                                 f'<div style="font-size:11px;color:#9ca3af;">{row.get("exchange", "—")}</div>'
-                                f'<div style="font-size:23px;font-weight:750;color:#f3f4f6;">{row.get("symbol", "—")}</div>',
+                                f'<div style="font-size:18px;font-weight:750;color:#f3f4f6;">{row.get("symbol", "—")}</div>',
                                 unsafe_allow_html=True,
                             )
                         with head_right:
                             st.markdown(
-                                f'<div style="text-align:right;padding-top:10px;font-size:17px;'
+                                f'<div style="text-align:right;padding-top:7px;font-size:13px;'
                                 f'font-weight:800;color:{signal_color};">{signal_icon} {signal}</div>',
                                 unsafe_allow_html=True,
                             )
 
                         st.markdown(
                             f'<div style="display:inline-block;background:{status_bg};color:{status_color};'
-                            f'padding:5px 9px;border-radius:6px;font-size:11px;font-weight:750;'
+                            f'padding:4px 7px;border-radius:5px;font-size:9px;font-weight:750;'
                             f'letter-spacing:.4px;">{status}</div>',
                             unsafe_allow_html=True,
                         )
                         score_left, score_right = st.columns([3, 1])
                         with score_left:
                             st.markdown(
-                                f'<div style="font-size:11px;color:#9ca3af;margin-top:12px;">SCORE DE CONFLUÊNCIA</div>'
-                                f'<div style="height:8px;background:#292d35;border-radius:20px;margin-top:6px;">'
-                                f'<div style="height:8px;width:{score}%;background:{score_color};border-radius:20px;"></div></div>',
+                                f'<div style="font-size:9px;color:#9ca3af;margin-top:8px;">SCORE</div>'
+                                f'<div style="height:6px;background:#292d35;border-radius:20px;margin-top:5px;">'
+                                f'<div style="height:6px;width:{score}%;background:{score_color};border-radius:20px;"></div></div>',
                                 unsafe_allow_html=True,
                             )
                         with score_right:
                             st.markdown(
-                                f'<div style="text-align:right;font-size:23px;font-weight:800;'
-                                f'color:{score_color};padding-top:14px;">{score}<span style="font-size:11px;color:#9ca3af;">/100</span></div>',
+                                f'<div style="text-align:right;font-size:18px;font-weight:800;'
+                                f'color:{score_color};padding-top:10px;">{score}<span style="font-size:9px;color:#9ca3af;">/100</span></div>',
                                 unsafe_allow_html=True,
                             )
 
@@ -1368,15 +1368,27 @@ try:
                         ]:
                             with col:
                                 st.markdown(
-                                    f'<div style="font-size:10px;color:#9ca3af;margin:9px 0 5px;">{label}</div>'
+                                    f'<div style="font-size:8px;color:#9ca3af;margin:7px 0 4px;">{label}</div>'
                                     f'{context_badge(row.get(key, "—"))}',
                                     unsafe_allow_html=True,
                                 )
 
-                        m1, m2, m3 = st.columns(3)
-                        m1.metric("RSI", card_number(row, "rsi", 1))
-                        m2.metric("ADX", card_number(row, "adx", 1))
-                        m3.metric("RVOL", card_number(row, "rvol", 2, "x"))
+                        metrics_html = (
+                            '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));'
+                            'gap:6px;margin-top:8px;">'
+                            + ''.join([
+                                f'<div style="background:#17191f;border:1px solid #30343d;border-radius:7px;'
+                                f'padding:7px 8px;"><div style="font-size:9px;color:#9ca3af;">{label}</div>'
+                                f'<div style="font-size:17px;font-weight:700;color:#f3f4f6;margin-top:2px;">{value}</div></div>'
+                                for label, value in [
+                                    ("RSI", card_number(row, "rsi", 1)),
+                                    ("ADX", card_number(row, "adx", 1)),
+                                    ("RVOL", card_number(row, "rvol", 2, "x")),
+                                ]
+                            ])
+                            + '</div>'
+                        )
+                        st.markdown(metrics_html, unsafe_allow_html=True)
     
         # Gráficos de sinais confirmados ficam recolhidos para reduzir ruído visual.
         if not confirmed.empty:
