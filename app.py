@@ -1417,23 +1417,6 @@ try:
                 except Exception as chart_error:
                     st.warning(f"Gráfico histórico indisponível: {chart_error}")
 
-                pending_history = history_df[history_df["status"] == "NEW"]
-                if not pending_history.empty:
-                    st.caption("Confirmação manual: selecione uma oportunidade NEW que você validou.")
-                    history_options = pending_history.to_dict("records")
-                    selected_id = st.selectbox(
-                        "Oportunidade para confirmar",
-                        options=[item["id"] for item in history_options],
-                        format_func=lambda value: next(
-                            f'{item["exchange"]} | {item["symbol"]} | {item["direction"]} | {format_brasilia(item["detected_at"])} (Brasília)'
-                            for item in history_options if item["id"] == value
-                        ),
-                        key="vexa_history_confirm_select",
-                    )
-                    if st.button("✓ Confirmar oportunidade selecionada", key="vexa_confirm_history"):
-                        confirm_opportunity(selected_id)
-                        st.success("Oportunidade confirmada. O histórico foi atualizado.")
-                        st.rerun()
         except Exception as db_error:
             st.warning(f"Não foi possível consultar o histórico Supabase: {db_error}")
 
