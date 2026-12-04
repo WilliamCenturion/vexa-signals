@@ -100,9 +100,10 @@ small { color:#B7A96B !important; }
 BASE_HL = "https://api.hyperliquid.xyz/info"
 BASE_BG = "https://api.bitget.com"
 HEADERS = {"User-Agent": "VEXA-Signals", "Accept": "application/json"}
-TIMEFRAME = "5m"  # granularidade usada pelo Paper Trading e pelo histórico
-SCANNER_CONTEXT_TIMEFRAME = "15m"
-ENTRY_TIMEFRAME = "5m"
+TIMEFRAME = "15m"  # timeframe das novas operações simuladas
+SCANNER_CONTEXT_TIMEFRAME = "4h"
+CONFIRMATION_TIMEFRAME = "1h"
+ENTRY_TIMEFRAME = "15m"
 MAX_MARKETS = 81
 MIN_VOLUME_USD = 10_000_000
 CANDLE_LIMIT = 500
@@ -114,12 +115,12 @@ st.markdown(
     <div class="vexa-brand">
       <div class="vexa-wordmark">VEXA</div>
       <div class="vexa-subtitle">MARKET INTELLIGENCE</div>
-      <div class="vexa-description">MULTI-EXCHANGE SIGNAL ANALYSIS</div>
+      <div class="vexa-description">HYPERLIQUID MARKET ANALYSIS</div>
     </div>
     """,
     unsafe_allow_html=True,
 )
-st.caption("HYPERLIQUID + BITGET | CONTEXTO 15M + ENTRADA 5M")
+st.caption("HYPERLIQUID | CONFLUÊNCIA 4H + 1H | SETUP 15M")
 st.markdown(
     """
     <div class="vexa-notice">
@@ -162,31 +163,6 @@ def get_market_universe():
         except (ValueError, TypeError, KeyError):
             continue
 
-    # Bitget USDT perpetual markets
-    r = requests.get(
-        f"{BASE_BG}/api/v2/mix/market/tickers",
-        params={"productType": "USDT-FUTURES"},
-        headers=HEADERS, timeout=20
-    )
-    r.raise_for_status()
-    data = r.json()
-    if data.get("code") != "00000":
-        raise RuntimeError(f"Bitget API: {data.get('msg', 'resposta inesperada')}")
-    for item in data.get("data", []):
-        try:
-            symbol = item["symbol"]
-            price = float(item.get("lastPr") or 0)
-            volume = float(item.get("quoteVolume") or 0)
-            if symbol.endswith("USDT") and price > 0 and volume >= MIN_VOLUME_USD:
-                rows.append({
-                    "exchange": "Bitget",
-                    "symbol": symbol,
-                    "price": price,
-                    "volume_24h_usd": volume,
-                    "funding_rate": np.nan,
-                })
-        except (ValueError, TypeError, KeyError):
-            continue
 
     frame = pd.DataFrame(rows)
     if frame.empty:
@@ -948,19 +924,21 @@ def get_recent_closed_candles(exchange, symbol, timeframe, bars):
 
 
 def analyze_market(market):
-    # Contexto de tendência em 15m e gatilho de pullback em 5m.
-    context = get_recent_closed_candles(
-        market["exchange"], market["symbol"], SCANNER_CONTEXT_TIMEFRAME, 260
-    )
-    trigger = get_recent_closed_candles(
-        market["exchange"], market["symbol"], ENTRY_TIMEFRAME, 180
-    )
-    if len(context) < 205 or len(trigger) < 60:
-        raise ValueError("Histórico insuficiente para análise 15m + gatilho 5m.")
+    # Multi-timeframe: 4H (macro), 1H (confirmação), 15M (setup e gatilho).
+    context_4h = add_indicators(get_recent_closed_candles(
+        market["exchange"], market["symbol"], "4h", 260
+    ))
+    context_1h = add_indicators(get_recent_closed_candles(
+        market["exchange"], market["symbol"], "1h", 260
+    ))
+    trigger = add_indicators(get_recent_closed_candles(
+        market["exchange"], market["symbol"], "15m", 260
+    ))
+    if min(len(context_4h), len(context_1h), len(trigger)) < 205:
+        raise ValueError("Histórico insuficiente para análise 4H + 1H + 15M.")
 
-    context = add_indicators(context)
-    trigger = add_indicators(trigger)
-    trend = context.iloc[-1]
+    macro = context_4h.iloc[-1]
+    confirm = context_1h.iloc[-1]
     last = trigger.iloc[-1]
     prev = trigger.iloc[-2]
 
@@ -973,19 +951,15 @@ def analyze_market(market):
     plus_di = float(last["plus_di"])
     minus_di = float(last["minus_di"])
 
-    # 15m define o contexto. Não exige EMA 200 alinhada para não atrasar
-    # retomadas iniciais, mas exige direção das médias curtas e preço/EMA 50.
-    bull_context = bool(
-        trend["ema_9"] > trend["ema_21"]
-        and trend["close"] > trend["ema_50"]
-    )
-    bear_context = bool(
-        trend["ema_9"] < trend["ema_21"]
-        and trend["close"] < trend["ema_50"]
-    )
+    def trend_state(row):
+        bullish = bool(row["ema_9"] > row["ema_21"] and row["close"] > row["ema_50"])
+        bearish = bool(row["ema_9"] < row["ema_21"] and row["close"] < row["ema_50"])
+        return bullish, bearish
 
-    # Pullback: preço retorna à região EMA 9/21 e o candle fechado retoma
-    # a direção. Não compra/vende apenas porque rompeu a máxima/mínima anterior.
+    bull_4h, bear_4h = trend_state(macro)
+    bull_1h, bear_1h = trend_state(confirm)
+    bull_15m, bear_15m = trend_state(last)
+
     ema9 = float(last["ema_9"])
     ema21 = float(last["ema_21"])
     prev_ema9 = float(prev["ema_9"])
@@ -1008,35 +982,24 @@ def analyze_market(market):
     candle_range_atr = candle_range / atr_ref if atr_ref > 0 else np.inf
     ema9_distance_atr = abs(price - ema9) / atr_ref if atr_ref > 0 else np.inf
     ema21_distance_atr = abs(price - ema21) / atr_ref if atr_ref > 0 else np.inf
-
     candle_position = (
         (price - float(last["low"])) / candle_range
         if candle_range > 0 else 0.5
     )
     bullish_close = (
-        price > float(last["open"])
-        and price > ema9
-        and candle_position >= 0.62
+        price > float(last["open"]) and price > ema9 and candle_position >= 0.62
     )
     bearish_close = (
-        price < float(last["open"])
-        and price < ema9
-        and candle_position <= 0.38
+        price < float(last["open"]) and price < ema9 and candle_position <= 0.38
     )
-
-    # Anti-FOMO: bloqueia candle de expansão e entrada muito afastada
-    # das médias rápidas. Usa ATR do candle anterior para não deixar
-    # a própria vela grande aumentar artificialmente a tolerância.
     not_chasing = (
         candle_range_atr <= 1.60
         and ema9_distance_atr <= 0.85
         and ema21_distance_atr <= 1.35
     )
-
     long_trigger = bool(long_pullback_touch and bullish_close and not_chasing)
     short_trigger = bool(short_pullback_touch and bearish_close and not_chasing)
 
-    # Momentum com faixas mais amplas, mas sem perseguir extremos.
     long_momentum = 45 <= rsi <= 70
     short_momentum = 30 <= rsi <= 55
     trend_strength = adx >= 14
@@ -1044,50 +1007,50 @@ def analyze_market(market):
     long_directional = plus_di > minus_di
     short_directional = minus_di > plus_di
 
+    # Pontuação graduada: 4H=30, 1H=25, contexto 15M=15,
+    # gatilho 15M=15, momentum=5, ADX=4, RVOL=3, DI=3.
     score_long = (
-        (25 if bull_context else 0)
-        + (30 if long_trigger else 0)
-        + (15 if long_momentum else 0)
-        + (10 if trend_strength else 0)
-        + (10 if volume_ok else 0)
-        + (10 if long_directional else 0)
+        (30 if bull_4h else 0)
+        + (25 if bull_1h else 0)
+        + (15 if bull_15m else 0)
+        + (15 if long_trigger else 0)
+        + (5 if long_momentum else 0)
+        + (4 if trend_strength else 0)
+        + (3 if volume_ok else 0)
+        + (3 if long_directional else 0)
     )
     score_short = (
-        (25 if bear_context else 0)
-        + (30 if short_trigger else 0)
-        + (15 if short_momentum else 0)
-        + (10 if trend_strength else 0)
-        + (10 if volume_ok else 0)
-        + (10 if short_directional else 0)
+        (30 if bear_4h else 0)
+        + (25 if bear_1h else 0)
+        + (15 if bear_15m else 0)
+        + (15 if short_trigger else 0)
+        + (5 if short_momentum else 0)
+        + (4 if trend_strength else 0)
+        + (3 if volume_ok else 0)
+        + (3 if short_directional else 0)
     )
 
-    long_confirmed = all((
-        bull_context, long_trigger, long_momentum, trend_strength,
-        volume_ok, long_directional,
-    ))
-    short_confirmed = all((
-        bear_context, short_trigger, short_momentum, trend_strength,
-        volume_ok, short_directional,
-    ))
+    # O gatilho 15M e o Anti-FOMO continuam obrigatórios.
+    long_confirmed = long_trigger and score_long >= 70
+    short_confirmed = short_trigger and score_short >= 70
 
     signal = "AGUARDAR"
     direction_score = max(score_long, score_short)
     setup_type = "SEM SETUP"
-
-    if long_confirmed and score_long >= 75:
+    if long_confirmed and score_long > score_short:
         signal, direction_score = "LONG", score_long
-        setup_type = "PULLBACK + RETOMADA"
-    elif short_confirmed and score_short >= 75:
+        setup_type = "CONFLUÊNCIA MTF + PULLBACK"
+    elif short_confirmed and score_short > score_long:
         signal, direction_score = "SHORT", score_short
-        setup_type = "PULLBACK + RETOMADA"
+        setup_type = "CONFLUÊNCIA MTF + PULLBACK"
 
     opportunity = "SEM SINAL"
     if signal in ("LONG", "SHORT"):
         opportunity = "CONFIRMADO"
-    elif not not_chasing and max(score_long, score_short) >= 45:
+    elif not not_chasing and direction_score >= 45:
         opportunity = "BLOQUEADO — ENTRADA ESTICADA"
         setup_type = "ANTI-FOMO"
-    elif direction_score >= 55:
+    elif direction_score >= 45:
         opportunity = "EM FORMAÇÃO"
 
     entry = sl = tp = np.nan
@@ -1113,10 +1076,11 @@ def analyze_market(market):
         "candle_range_atr": float(candle_range_atr),
         "risk_reward": "1:1.5" if signal in ("LONG", "SHORT") else "—",
         "rsi": rsi, "adx": adx, "rvol": rvol,
-        "context_15m": "ALTA" if bull_context else ("BAIXA" if bear_context else "LATERAL"),
+        "context_15m": "ALTA" if bull_15m else ("BAIXA" if bear_15m else "LATERAL"),
+        "context_1h": "ALTA" if bull_1h else ("BAIXA" if bear_1h else "LATERAL"),
+        "context_4h": "ALTA" if bull_4h else ("BAIXA" if bear_4h else "LATERAL"),
         "candle_timestamp": int(last["timestamp"]),
     }
-
 
 
 
@@ -1160,7 +1124,7 @@ try:
         st.error("Nenhum mercado encontrado. Verifique as APIs.")
         st.stop()
 
-    st.caption(f"Mercados na fila: {len(markets)} | Última consulta: {brasilia_now().strftime('%d/%m/%Y %H:%M:%S')} (Brasília)")
+    st.caption(f"Mercados Hyperliquid na fila: {len(markets)} | Última consulta: {brasilia_now().strftime('%d/%m/%Y %H:%M:%S')} (Brasília)")
     results, errors = [], []
     progress = st.progress(0, text="Analisando mercados...")
     with ThreadPoolExecutor(max_workers=5) as pool:
@@ -1298,7 +1262,7 @@ try:
     # Visão compacta: uma tabela reúne sinais confirmados e em formação.
     display_cols = [
         "exchange", "symbol", "signal", "opportunity_status",
-        "signal_score", "context_15m", "rsi", "adx", "rvol"
+        "signal_score", "context_4h", "context_1h", "context_15m", "rsi", "adx", "rvol"
     ]
     st.markdown("## VEXA — MARKET SCANNER")
     st.dataframe(
@@ -1417,7 +1381,7 @@ try:
         with st.expander(f"Detalhes das {len(errors)} falhas"):
             st.dataframe(pd.DataFrame(errors), use_container_width=True, hide_index=True)
 
-    st.caption("Contexto direcional: candle fechado de 15m. Gatilho: pullback e retomada em candle fechado de 5m. O filtro Anti-FOMO bloqueia candles muito expandidos ou preço distante das EMAs 9/21. Entrada é preço de referência; stop e alvo são níveis técnicos por ATR (1,2x / 1,8x), não garantias de execução. ROI depende da alavancagem efetivamente utilizada. Sinais são analíticos, não recomendações financeiras.")
+    st.caption("Universo: Hyperliquid. Confluência ponderada: 4H (30 pontos), 1H (25), contexto 15M (15) e gatilho 15M (15), com momentum, ADX, RVOL e DI complementares. Somente candles fechados. Anti-FOMO e gatilho 15M continuam obrigatórios. Entrada é preço de referência; stop e alvo são níveis técnicos por ATR (1,2x / 1,8x), não garantias de execução. Sinais são analíticos, não recomendações financeiras.")
 except Exception as exc:
     st.error(f"Falha ao carregar o VEXA: {exc}")
     st.info("Tente atualizar a aplicação. Se o erro persistir, envie a mensagem completa.")
