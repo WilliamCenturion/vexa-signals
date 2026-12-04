@@ -804,8 +804,8 @@ def paper_close_open_trades():
 
 
 def render_paper_trading_dashboard():
-    st.markdown("## VEXA — PAPER TRADING")
-    st.caption("Simulação com dados públicos. Independente de qualquer robô e sem envio de ordens.")
+    st.markdown("## VEXA ANALYTICS")
+    st.caption("Desempenho do Paper Trading | Dados reais do Supabase | Simulação, sem envio de ordens.")
 
     try:
         equity, exposure, realized, trades = paper_equity_and_exposure()
@@ -1259,123 +1259,128 @@ try:
         & (df["signal_score"] >= min_score)
     ].copy()
 
-    # Visão compacta: uma tabela reúne sinais confirmados e em formação.
-    display_cols = [
-        "exchange", "symbol", "signal", "opportunity_status",
-        "signal_score", "context_4h", "context_1h", "context_15m", "rsi", "adx", "rvol"
-    ]
-    st.markdown("## VEXA — MARKET SCANNER")
-    st.dataframe(
-        view[display_cols],
-        use_container_width=True,
-        hide_index=True,
-        height=360,
-    )
+    scanner_tab, analytics_tab = st.tabs(["MARKET SCANNER", "VEXA ANALYTICS"])
 
-    # Gráficos de sinais confirmados ficam recolhidos para reduzir ruído visual.
-    if not confirmed.empty:
-        with st.expander(f"Gráficos dos {len(confirmed)} sinais confirmados", expanded=False):
-            for _, opportunity in confirmed.head(5).iterrows():
-                chart_title = (
-                    f'{opportunity["exchange"]} | {opportunity["symbol"]} '
-                    f'| {opportunity["signal"]}'
-                )
-                with st.expander(f"📊 {chart_title}", expanded=False):
-                    try:
-                        opportunity_candles = get_chart_candles(
-                            opportunity["exchange"],
-                            opportunity["symbol"],
-                            anchor_ms=int(opportunity["candle_timestamp"]),
-                        )
-                        render_candlestick_chart(
-                            opportunity_candles,
-                            chart_title + " | 15M",
-                            entry=opportunity["entry"],
-                            stop_loss=opportunity["stop_loss"],
-                            take_profit=opportunity["take_profit"],
-                            signal_timestamp=opportunity["candle_timestamp"],
-                            height=360,
-                        )
-                    except Exception as chart_error:
-                        st.warning(f"Não foi possível carregar este gráfico: {chart_error}")
-
-    with st.expander("VEXA — OPPORTUNITY HISTORY", expanded=False):
-        if not supabase_ready:
-            st.info("O histórico será exibido assim que a conexão com o Supabase estiver configurada.")
-        else:
-            try:
-                history_df = load_opportunity_history()
-                if history_df.empty:
-                    st.info("Ainda não existem oportunidades registradas.")
-                else:
-                    history_display = history_df.copy()
-                    history_display["detected_at"] = (
-                        pd.to_datetime(history_display["detected_at"], utc=True)
-                        .dt.tz_convert(BR_TZ)
-                        .dt.strftime("%d/%m %H:%M")
+    with scanner_tab:
+        # Visão compacta: uma tabela reúne sinais confirmados e em formação.
+        display_cols = [
+            "exchange", "symbol", "signal", "opportunity_status",
+            "signal_score", "context_4h", "context_1h", "context_15m", "rsi", "adx", "rvol"
+        ]
+        st.markdown("## VEXA — MARKET SCANNER")
+        st.dataframe(
+            view[display_cols],
+            use_container_width=True,
+            hide_index=True,
+            height=360,
+        )
+    
+        # Gráficos de sinais confirmados ficam recolhidos para reduzir ruído visual.
+        if not confirmed.empty:
+            with st.expander(f"Gráficos dos {len(confirmed)} sinais confirmados", expanded=False):
+                for _, opportunity in confirmed.head(5).iterrows():
+                    chart_title = (
+                        f'{opportunity["exchange"]} | {opportunity["symbol"]} '
+                        f'| {opportunity["signal"]}'
                     )
-                    history_display = history_display.rename(columns={
-                        "detected_at": "Data (Brasília)",
-                        "exchange": "Exchange",
-                        "symbol": "Ativo",
-                        "direction": "Direção",
-                        "timeframe": "TF",
-                        "status": "Status",
-                        "signal_score": "Score",
-                    })
-                    st.dataframe(
-                        history_display[[
-                            "Data (Brasília)", "Exchange", "Ativo",
-                            "Direção", "TF", "Status", "Score"
-                        ]],
-                        use_container_width=True,
-                        hide_index=True,
-                        height=300,
-                    )
-
-                    with st.expander("Abrir gráfico de uma oportunidade histórica", expanded=False):
-                        history_chart_timeframe = st.segmented_control(
-                            "Período do gráfico histórico",
-                            options=["5m", "15m", "1h", "4h", "1d"],
-                            default="15m",
-                            key="vexa_history_chart_timeframe",
-                        )
-                        history_options = history_df.to_dict("records")
-                        history_selected_id = st.selectbox(
-                            "Oportunidade",
-                            options=[item["id"] for item in history_options],
-                            format_func=lambda value: next(
-                                f'{item["exchange"]} | {item["symbol"]} | {item["direction"]} | {format_brasilia(item["detected_at"])}'
-                                for item in history_options if item["id"] == value
-                            ),
-                            key="vexa_history_chart_select",
-                        )
-                        selected_history = next(
-                            item for item in history_options
-                            if item["id"] == history_selected_id
-                        )
+                    with st.expander(f"📊 {chart_title}", expanded=False):
                         try:
-                            historical_candles = get_chart_candles(
-                                selected_history["exchange"],
-                                selected_history["symbol"],
-                                chart_timeframe=history_chart_timeframe,
-                                anchor_ms=int(selected_history["candle_timestamp"]),
+                            opportunity_candles = get_chart_candles(
+                                opportunity["exchange"],
+                                opportunity["symbol"],
+                                anchor_ms=int(opportunity["candle_timestamp"]),
                             )
                             render_candlestick_chart(
-                                historical_candles,
-                                f'{selected_history["exchange"]} | {selected_history["symbol"]} | {selected_history["direction"]} | {history_chart_timeframe.upper()}',
-                                entry=selected_history["entry"],
-                                stop_loss=selected_history["stop_loss"],
-                                take_profit=selected_history["take_profit"],
-                                signal_timestamp=selected_history["candle_timestamp"],
+                                opportunity_candles,
+                                chart_title + " | 15M",
+                                entry=opportunity["entry"],
+                                stop_loss=opportunity["stop_loss"],
+                                take_profit=opportunity["take_profit"],
+                                signal_timestamp=opportunity["candle_timestamp"],
                                 height=360,
                             )
                         except Exception as chart_error:
-                            st.warning(f"Gráfico histórico indisponível: {chart_error}")
-            except Exception as db_error:
-                st.warning(f"Não foi possível consultar o histórico Supabase: {db_error}")
+                            st.warning(f"Não foi possível carregar este gráfico: {chart_error}")
+    
+        with st.expander("VEXA — OPPORTUNITY HISTORY", expanded=False):
+            if not supabase_ready:
+                st.info("O histórico será exibido assim que a conexão com o Supabase estiver configurada.")
+            else:
+                try:
+                    history_df = load_opportunity_history()
+                    if history_df.empty:
+                        st.info("Ainda não existem oportunidades registradas.")
+                    else:
+                        history_display = history_df.copy()
+                        history_display["detected_at"] = (
+                            pd.to_datetime(history_display["detected_at"], utc=True)
+                            .dt.tz_convert(BR_TZ)
+                            .dt.strftime("%d/%m %H:%M")
+                        )
+                        history_display = history_display.rename(columns={
+                            "detected_at": "Data (Brasília)",
+                            "exchange": "Exchange",
+                            "symbol": "Ativo",
+                            "direction": "Direção",
+                            "timeframe": "TF",
+                            "status": "Status",
+                            "signal_score": "Score",
+                        })
+                        st.dataframe(
+                            history_display[[
+                                "Data (Brasília)", "Exchange", "Ativo",
+                                "Direção", "TF", "Status", "Score"
+                            ]],
+                            use_container_width=True,
+                            hide_index=True,
+                            height=300,
+                        )
+    
+                        with st.expander("Abrir gráfico de uma oportunidade histórica", expanded=False):
+                            history_chart_timeframe = st.segmented_control(
+                                "Período do gráfico histórico",
+                                options=["5m", "15m", "1h", "4h", "1d"],
+                                default="15m",
+                                key="vexa_history_chart_timeframe",
+                            )
+                            history_options = history_df.to_dict("records")
+                            history_selected_id = st.selectbox(
+                                "Oportunidade",
+                                options=[item["id"] for item in history_options],
+                                format_func=lambda value: next(
+                                    f'{item["exchange"]} | {item["symbol"]} | {item["direction"]} | {format_brasilia(item["detected_at"])}'
+                                    for item in history_options if item["id"] == value
+                                ),
+                                key="vexa_history_chart_select",
+                            )
+                            selected_history = next(
+                                item for item in history_options
+                                if item["id"] == history_selected_id
+                            )
+                            try:
+                                historical_candles = get_chart_candles(
+                                    selected_history["exchange"],
+                                    selected_history["symbol"],
+                                    chart_timeframe=history_chart_timeframe,
+                                    anchor_ms=int(selected_history["candle_timestamp"]),
+                                )
+                                render_candlestick_chart(
+                                    historical_candles,
+                                    f'{selected_history["exchange"]} | {selected_history["symbol"]} | {selected_history["direction"]} | {history_chart_timeframe.upper()}',
+                                    entry=selected_history["entry"],
+                                    stop_loss=selected_history["stop_loss"],
+                                    take_profit=selected_history["take_profit"],
+                                    signal_timestamp=selected_history["candle_timestamp"],
+                                    height=360,
+                                )
+                            except Exception as chart_error:
+                                st.warning(f"Gráfico histórico indisponível: {chart_error}")
+                except Exception as db_error:
+                    st.warning(f"Não foi possível consultar o histórico Supabase: {db_error}")
 
-    render_paper_trading_dashboard()
+    with analytics_tab:
+        render_paper_trading_dashboard()
+
 
     if errors:
         with st.expander(f"Detalhes das {len(errors)} falhas"):
