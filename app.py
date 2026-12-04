@@ -843,55 +843,118 @@ def render_paper_trading_dashboard():
         max_drawdown = 0.0
         average_r = 0.0
 
-    m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("PATRIMÔNIO", f"{equity:.4f} USDT")
-    m2.metric("P&L REALIZADO", f"{realized:+.4f} USDT")
-    m3.metric("WIN RATE", f"{win_rate:.1f}%" if total_closed else "—")
-    m4.metric("OPERAÇÕES ABERTAS", len(opened))
-    m5.metric("PROFIT FACTOR LÍQUIDO", f"{profit_factor:.2f}" if np.isfinite(profit_factor) else "∞")
+    def analytics_kpi(label, value, accent="#d6b84a", note=""):
+        st.markdown(
+            f'<div style="background:#15171c;border:1px solid #34302a;border-radius:10px;'
+            f'padding:12px 13px;min-height:88px;">'
+            f'<div style="font-size:10px;letter-spacing:.45px;color:#a1a1aa;font-weight:700;">{label}</div>'
+            f'<div style="font-size:clamp(17px,2vw,25px);line-height:1.2;color:{accent};'
+            f'font-weight:750;margin-top:9px;white-space:nowrap;">{value}</div>'
+            f'{f"<div style=font-size:10px;color:#71717a;margin-top:4px>{note}</div>" if note else ""}'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+
+    st.markdown("### Indicadores de desempenho")
+    kpi_values = [
+        ("PATRIMÔNIO", f"{equity:,.2f} USDT", "#f3f4f6"),
+        ("P&L REALIZADO", f"{realized:+,.2f} USDT", "#4ade80" if realized >= 0 else "#f87171"),
+        ("WIN RATE", f"{win_rate:.1f}%" if total_closed else "—", "#d6b84a"),
+        ("OPERAÇÕES ABERTAS", str(len(opened)), "#f3f4f6"),
+        ("PROFIT FACTOR LÍQ.", f"{profit_factor:.2f}" if np.isfinite(profit_factor) else "∞", "#4ade80" if profit_factor >= 1 else "#f87171"),
+    ]
+    kpi_cols = st.columns(5, gap="small")
+    for col, (label, value, accent) in zip(kpi_cols, kpi_values):
+        with col:
+            analytics_kpi(label, value, accent)
 
     st.caption(
-        f"Capital inicial: {PAPER_INITIAL_CAPITAL:.2f} USDT | "
-        f"Risco-alvo: {PAPER_RISK_PCT*100:.1f}% por operação | "
-        f"Exposição máxima por operação: {PAPER_MAX_EXPOSURE_PCT*100:.0f}% do patrimônio | "
-        f"Exposição aberta: {exposure:.4f} USDT | "
-        f"Taxa estimada: {PAPER_FEE_RATE*100:.2f}% por lado"
+        f"Capital inicial: {PAPER_INITIAL_CAPITAL:.2f} USDT  ·  "
+        f"Risco-alvo: {PAPER_RISK_PCT*100:.1f}%  ·  "
+        f"Exposição máxima/operação: {PAPER_MAX_EXPOSURE_PCT*100:.0f}%  ·  "
+        f"Exposição aberta: {exposure:.2f} USDT  ·  Taxa estimada: {PAPER_FEE_RATE*100:.2f}% por lado"
     )
 
-    c1, c2, c3, c4, c5 = st.columns(5)
-    c1.metric("OPERAÇÕES ENCERRADAS", total_closed)
-    c2.metric("EXPECTÂNCIA LÍQUIDA", f"{expectancy:+.4f} USDT" if total_closed else "—")
-    c3.metric("VITÓRIAS / DERROTAS", f"{wins} / {losses}")
-    c4.metric("DRAWDOWN MÁXIMO", f"{max_drawdown:.2f}%" if total_closed else "—")
-    c5.metric("RETORNO MÉDIO (R)", f"{average_r:+.2f}R" if total_closed else "—")
+    secondary_values = [
+        ("ENCERRADAS", str(total_closed), "#f3f4f6"),
+        ("EXPECTÂNCIA", f"{expectancy:+.3f} USDT" if total_closed else "—", "#4ade80" if expectancy >= 0 else "#f87171"),
+        ("VITÓRIAS / DERROTAS", f"{wins} / {losses}", "#d6b84a"),
+        ("DRAWDOWN MÁX.", f"{max_drawdown:.2f}%" if total_closed else "—", "#f87171"),
+        ("RETORNO MÉDIO (R)", f"{average_r:+.2f}R" if total_closed else "—", "#4ade80" if average_r >= 0 else "#f87171"),
+    ]
+    secondary_cols = st.columns(5, gap="small")
+    for col, (label, value, accent) in zip(secondary_cols, secondary_values):
+        with col:
+            analytics_kpi(label, value, accent)
+
+    def style_analytics_table(frame, numeric_formats=None):
+        styled = frame.style.set_properties(**{
+            "background-color": "#111318",
+            "color": "#e5e7eb",
+            "border-color": "#30343d",
+            "font-size": "12px",
+            "padding": "7px 9px",
+        }).set_table_styles([
+            {"selector": "th", "props": [
+                ("background-color", "#20242c"), ("color", "#d6b84a"),
+                ("font-weight", "700"), ("border-color", "#343a46"),
+                ("font-size", "10px"), ("text-transform", "uppercase"),
+            ]},
+            {"selector": "td", "props": [("border-color", "#292d35")]},
+        ])
+        if numeric_formats:
+            styled = styled.format(numeric_formats, na_rep="—")
+        return styled
 
     if not trades.empty:
         display = trades.copy()
         for col in ("opened_at", "closed_at"):
             if col in display:
-                display[col] = pd.to_datetime(display[col], utc=True, errors="coerce").dt.tz_convert(BR_TZ).dt.strftime("%d/%m/%Y %H:%M:%S")
+                display[col] = pd.to_datetime(
+                    display[col], utc=True, errors="coerce"
+                ).dt.tz_convert(BR_TZ).dt.strftime("%d/%m %H:%M")
+
         display = display.rename(columns={
-            "exchange": "Corretora", "symbol": "Ativo", "direction": "Direção",
-            "status": "Status", "opened_at": "Abertura (Brasília)",
-            "entry_price": "Entrada", "stop_loss": "Stop Loss",
-            "take_profit": "Take Profit", "quantity": "Quantidade",
-            "notional_usdt": "Exposição (USDT)", "risk_amount": "Risco (USDT)",
-            "exit_price": "Saída", "exit_reason": "Motivo",
-            "closed_at": "Fechamento (Brasília)", "gross_pnl": "P&L bruto",
-            "fees_usdt": "Taxas", "net_pnl": "P&L líquido",
-            "signal_score": "Pontuação",
+            "exchange": "CORRETORA", "symbol": "ATIVO", "timeframe": "TF",
+            "direction": "DIREÇÃO", "status": "STATUS", "opened_at": "ABERTURA",
+            "entry_price": "ENTRADA", "stop_loss": "STOP", "take_profit": "ALVO",
+            "quantity": "QTD", "notional_usdt": "EXPOSIÇÃO",
+            "risk_amount": "RISCO", "exit_price": "SAÍDA",
+            "exit_reason": "MOTIVO", "closed_at": "FECHAMENTO",
+            "gross_pnl": "P&L BRUTO", "fees_usdt": "TAXAS",
+            "net_pnl": "P&L LÍQ.", "signal_score": "SCORE",
         })
         st.markdown("### Operações em andamento")
         if opened.empty:
             st.info("Nenhuma operação simulada aberta.")
         else:
-            st.dataframe(display[display["Status"] == "OPEN"], use_container_width=True, hide_index=True)
+            open_cols = ["CORRETORA", "ATIVO", "TF", "DIREÇÃO", "STATUS", "ABERTURA",
+                         "ENTRADA", "STOP", "ALVO", "EXPOSIÇÃO", "RISCO", "SCORE"]
+            open_table = display[display["STATUS"] == "OPEN"][open_cols].copy()
+            st.dataframe(
+                style_analytics_table(open_table, {
+                    "ENTRADA": "{:.5f}", "STOP": "{:.5f}", "ALVO": "{:.5f}",
+                    "EXPOSIÇÃO": "{:.2f}", "RISCO": "{:.3f}", "SCORE": "{:.0f}",
+                }),
+                use_container_width=True, hide_index=True,
+            )
 
         st.markdown("### Histórico de operações")
         if closed.empty:
             st.info("Ainda não existem operações simuladas encerradas.")
         else:
-            st.dataframe(display[display["Status"] == "CLOSED"], use_container_width=True, hide_index=True)
+            closed_cols = ["CORRETORA", "ATIVO", "TF", "DIREÇÃO", "ABERTURA",
+                           "ENTRADA", "SAÍDA", "MOTIVO", "P&L BRUTO", "TAXAS",
+                           "P&L LÍQ.", "FECHAMENTO", "SCORE"]
+            closed_table = display[display["STATUS"] == "CLOSED"][closed_cols].copy()
+            st.dataframe(
+                style_analytics_table(closed_table, {
+                    "ENTRADA": "{:.5f}", "SAÍDA": "{:.5f}",
+                    "P&L BRUTO": "{:+.4f}", "TAXAS": "{:.4f}",
+                    "P&L LÍQ.": "{:+.4f}", "SCORE": "{:.0f}",
+                }),
+                use_container_width=True, hide_index=True,
+            )
             equity_curve = closed.copy()
             equity_curve["net_pnl"] = pd.to_numeric(equity_curve["net_pnl"], errors="coerce").fillna(0)
             equity_curve["closed_at"] = pd.to_datetime(equity_curve["closed_at"], utc=True, errors="coerce")
