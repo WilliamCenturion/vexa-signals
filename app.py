@@ -1262,78 +1262,121 @@ try:
     scanner_tab, analytics_tab = st.tabs(["MARKET SCANNER", "VEXA ANALYTICS"])
 
     with scanner_tab:
-        # Scanner visual: cores semânticas, score em barra e métricas legíveis.
-        display_cols = [
-            "exchange", "symbol", "signal", "opportunity_status",
-            "signal_score", "context_4h", "context_1h", "context_15m", "rsi", "adx", "rvol"
-        ]
+        # Cards compactos de oportunidade — visão principal do scanner.
         st.markdown("## VEXA — MARKET SCANNER")
-        scanner_view = view[display_cols].copy()
-        scanner_view = scanner_view.rename(columns={
-            "exchange": "EXCHANGE", "symbol": "ATIVO", "signal": "SINAL",
-            "opportunity_status": "STATUS", "signal_score": "SCORE",
-            "context_4h": "4H", "context_1h": "1H", "context_15m": "15M",
-            "rsi": "RSI", "adx": "ADX", "rvol": "RVOL",
-        })
+        st.caption("Oportunidades ordenadas por confirmação e força do score. Os cards exibem contexto, não recomendações.")
+        if view.empty:
+            st.info("Nenhum ativo corresponde aos filtros selecionados.")
+        else:
+            cards_view = view.copy()
+            status_priority = {
+                "CONFIRMADO": 0,
+                "EM FORMAÇÃO": 1,
+                "BLOQUEADO — ENTRADA ESTICADA": 2,
+                "SEM SINAL": 3,
+            }
+            cards_view["_priority"] = cards_view["opportunity_status"].map(status_priority).fillna(4)
+            cards_view = cards_view.sort_values(
+                ["_priority", "signal_score"], ascending=[True, False]
+            )
 
-        signal_labels = {"LONG": "🟢 LONG", "SHORT": "🔴 SHORT", "AGUARDAR": "⏸ AGUARDAR"}
-        status_labels = {
-            "CONFIRMADO": "● CONFIRMADO",
-            "EM FORMAÇÃO": "◉ EM FORMAÇÃO",
-            "SEM SINAL": "— SEM SINAL",
-            "BLOQUEADO — ENTRADA ESTICADA": "⚠ ENTRADA ESTICADA",
-        }
-        context_labels = {"ALTA": "▲ ALTA", "BAIXA": "▼ BAIXA", "LATERAL": "◆ LATERAL"}
-        scanner_view["SINAL"] = scanner_view["SINAL"].map(signal_labels).fillna(scanner_view["SINAL"])
-        scanner_view["STATUS"] = scanner_view["STATUS"].map(status_labels).fillna(scanner_view["STATUS"])
-        for col in ["4H", "1H", "15M"]:
-            scanner_view[col] = scanner_view[col].map(context_labels).fillna(scanner_view[col])
-        for col in ["RSI", "ADX", "RVOL"]:
-            scanner_view[col] = pd.to_numeric(scanner_view[col], errors="coerce").round(1)
+            def card_number(row, key, digits=1, suffix=""):
+                value = pd.to_numeric(pd.Series([row.get(key)]), errors="coerce").iloc[0]
+                return f"{value:.{digits}f}{suffix}" if pd.notna(value) else "—"
 
-        def scanner_cell_style(value):
-            value = str(value)
-            if "LONG" in value or "ALTA" in value or "CONFIRMADO" in value:
-                return "background-color: rgba(34, 197, 94, 0.13); color: #86efac; font-weight: 700;"
-            if "SHORT" in value or "BAIXA" in value or "ESTICADA" in value:
-                return "background-color: rgba(239, 68, 68, 0.13); color: #fca5a5; font-weight: 700;"
-            if "AGUARDAR" in value or "FORMAÇÃO" in value or "LATERAL" in value:
-                return "background-color: rgba(214, 184, 74, 0.12); color: #e8d58a; font-weight: 600;"
-            return "color: #d1d5db;"
+            def context_badge(value):
+                palette = {
+                    "ALTA": ("#123b2a", "#86efac", "▲"),
+                    "BAIXA": ("#421d24", "#fca5a5", "▼"),
+                    "LATERAL": ("#3b3218", "#e8d58a", "◆"),
+                }
+                bg, fg, arrow = palette.get(str(value), ("#252932", "#cbd5e1", "•"))
+                return (
+                    f'<div style="background:{bg};color:{fg};padding:7px 5px;'
+                    f'border-radius:7px;text-align:center;font-size:12px;font-weight:700;">'
+                    f'{arrow} {value}</div>'
+                )
 
-        styled_scanner = (
-            scanner_view.style
-            .map(scanner_cell_style, subset=["SINAL", "STATUS", "4H", "1H", "15M"])
-            .format({"SCORE": "{:.0f}", "RSI": "{:.1f}", "ADX": "{:.1f}", "RVOL": "{:.2f}x"})
-            .set_properties(**{
-                "background-color": "#111318",
-                "border-color": "#292d35",
-                "color": "#e5e7eb",
-                "font-size": "13px",
-                "padding": "9px 10px",
-            })
-            .set_table_styles([
-                {"selector": "th", "props": [
-                    ("background-color", "#20242c"), ("color", "#d6b84a"),
-                    ("font-weight", "700"), ("border-color", "#343a46"),
-                    ("text-transform", "uppercase"), ("font-size", "11px"),
-                ]},
-                {"selector": "td", "props": [("border-color", "#292d35")]},
-            ])
-        )
-        st.dataframe(
-            styled_scanner,
-            use_container_width=True,
-            hide_index=True,
-            height=420,
-            column_config={
-                "SCORE": st.column_config.ProgressColumn(
-                    "SCORE", min_value=0, max_value=100, format="%d"
-                ),
-                "ATIVO": st.column_config.TextColumn("ATIVO", width="small"),
-                "EXCHANGE": st.column_config.TextColumn("EXCHANGE", width="small"),
-            },
-        )
+            card_cols = st.columns(2, gap="medium")
+            for index, (_, row) in enumerate(cards_view.iterrows()):
+                with card_cols[index % 2]:
+                    with st.container(border=True):
+                        signal = str(row.get("signal", "AGUARDAR"))
+                        status = str(row.get("opportunity_status", "SEM SINAL"))
+                        score = int(max(0, min(100, float(row.get("signal_score", 0) or 0))))
+                        if signal == "LONG":
+                            signal_color, signal_icon = "#4ade80", "▲"
+                        elif signal == "SHORT":
+                            signal_color, signal_icon = "#f87171", "▼"
+                        else:
+                            signal_color, signal_icon = "#d6b84a", "Ⅱ"
+
+                        if status == "CONFIRMADO":
+                            status_color, status_bg = "#86efac", "#123b2a"
+                        elif "ESTICADA" in status:
+                            status_color, status_bg = "#fca5a5", "#421d24"
+                        elif status == "EM FORMAÇÃO":
+                            status_color, status_bg = "#e8d58a", "#3b3218"
+                        else:
+                            status_color, status_bg = "#cbd5e1", "#252932"
+
+                        score_color = (
+                            "#f87171" if score < 50 else
+                            "#d6b84a" if score < 70 else
+                            "#86efac" if score < 85 else "#4ade80"
+                        )
+                        head_left, head_right = st.columns([2, 1])
+                        with head_left:
+                            st.markdown(
+                                f'<div style="font-size:11px;color:#9ca3af;">{row.get("exchange", "—")}</div>'
+                                f'<div style="font-size:23px;font-weight:750;color:#f3f4f6;">{row.get("symbol", "—")}</div>',
+                                unsafe_allow_html=True,
+                            )
+                        with head_right:
+                            st.markdown(
+                                f'<div style="text-align:right;padding-top:10px;font-size:17px;'
+                                f'font-weight:800;color:{signal_color};">{signal_icon} {signal}</div>',
+                                unsafe_allow_html=True,
+                            )
+
+                        st.markdown(
+                            f'<div style="display:inline-block;background:{status_bg};color:{status_color};'
+                            f'padding:5px 9px;border-radius:6px;font-size:11px;font-weight:750;'
+                            f'letter-spacing:.4px;">{status}</div>',
+                            unsafe_allow_html=True,
+                        )
+                        score_left, score_right = st.columns([3, 1])
+                        with score_left:
+                            st.markdown(
+                                f'<div style="font-size:11px;color:#9ca3af;margin-top:12px;">SCORE DE CONFLUÊNCIA</div>'
+                                f'<div style="height:8px;background:#292d35;border-radius:20px;margin-top:6px;">'
+                                f'<div style="height:8px;width:{score}%;background:{score_color};border-radius:20px;"></div></div>',
+                                unsafe_allow_html=True,
+                            )
+                        with score_right:
+                            st.markdown(
+                                f'<div style="text-align:right;font-size:23px;font-weight:800;'
+                                f'color:{score_color};padding-top:14px;">{score}<span style="font-size:11px;color:#9ca3af;">/100</span></div>',
+                                unsafe_allow_html=True,
+                            )
+
+                        ctx1, ctx2, ctx3 = st.columns(3)
+                        for col, label, key in [
+                            (ctx1, "4H · MACRO", "context_4h"),
+                            (ctx2, "1H · CONFIRMAÇÃO", "context_1h"),
+                            (ctx3, "15M · SETUP", "context_15m"),
+                        ]:
+                            with col:
+                                st.markdown(
+                                    f'<div style="font-size:10px;color:#9ca3af;margin:9px 0 5px;">{label}</div>'
+                                    f'{context_badge(row.get(key, "—"))}',
+                                    unsafe_allow_html=True,
+                                )
+
+                        m1, m2, m3 = st.columns(3)
+                        m1.metric("RSI", card_number(row, "rsi", 1))
+                        m2.metric("ADX", card_number(row, "adx", 1))
+                        m3.metric("RVOL", card_number(row, "rvol", 2, "x"))
     
         # Gráficos de sinais confirmados ficam recolhidos para reduzir ruído visual.
         if not confirmed.empty:
