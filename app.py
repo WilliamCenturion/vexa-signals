@@ -1484,7 +1484,7 @@ try:
         # Gráficos de sinais confirmados ficam recolhidos para reduzir ruído visual.
         if not confirmed.empty:
             with st.expander(f"Gráficos dos {len(confirmed)} sinais confirmados", expanded=False):
-                for _, opportunity in confirmed.head(5).iterrows():
+                for _, opportunity in confirmed.iterrows():
                     chart_title = (
                         f'{opportunity["exchange"]} | {opportunity["symbol"]} '
                         f'| {opportunity["signal"]}'
