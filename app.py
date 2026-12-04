@@ -1192,7 +1192,8 @@ def render_paper_trading_dashboard():
                             height=330,
                             margin={"l": 55, "r": 18, "t": 48, "b": 38},
                             showlegend=False,
-                        )                        st.plotly_chart(direction_fig, use_container_width=True)
+                        )
+                        st.plotly_chart(direction_fig, use_container_width=True)
     else:
         st.info("Aguardando os primeiros sinais LONG/SHORT confirmados para iniciar as simulações.")
 
