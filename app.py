@@ -1149,35 +1149,50 @@ def render_paper_trading_dashboard():
                         st.plotly_chart(asset_fig, use_container_width=True)
 
                     with chart_right2:
-                        direction_fig = go.Figure()
+                        direction_view = direction_stats.set_index("direction").reindex(
+                            ["LONG", "SHORT"], fill_value=0
+                        ).reset_index()
                         direction_colors = [
                             "#4ade80" if direction == "LONG" else "#f87171"
-                            for direction in direction_stats["direction"]
+                            for direction in direction_view["direction"]
                         ]
+                        direction_fig = go.Figure()
                         direction_fig.add_trace(go.Bar(
-                            x=direction_stats["direction"],
-                            y=direction_stats["total_pnl"],
-                            marker={"color": direction_colors},
-                            customdata=direction_stats[["operations", "win_rate"]],
+                            x=direction_view["total_pnl"],
+                            y=direction_view["direction"],
+                            orientation="h",
+                            marker={"color": direction_colors, "cornerradius": 5},
+                            text=[
+                                f'{pnl:+.3f} USDT  ·  {int(ops)} ops  ·  {rate:.1f}% win'
+                                for pnl, ops, rate in zip(
+                                    direction_view["total_pnl"],
+                                    direction_view["operations"],
+                                    direction_view["win_rate"],
+                                )
+                            ],
+                            textposition="auto",
+                            insidetextanchor="middle",
+                            customdata=direction_view[["operations", "win_rate"]],
                             hovertemplate=(
-                                "%{x}<br>P&L: %{y:+.4f} USDT"
+                                "%{y}<br>P&L: %{x:+.4f} USDT"
                                 "<br>Operações: %{customdata[0]}"
                                 "<br>Win rate: %{customdata[1]:.1f}%<extra></extra>"
                             ),
                         ))
-                        direction_fig.add_hline(y=0, line_color="#888888", line_dash="dot")
+                        direction_fig.add_vline(x=0, line_color="#888888", line_dash="dot")
                         direction_fig.update_layout(
-                            title="Desempenho LONG vs. SHORT",
+                            title="Resultado por direção",
                             template="plotly_dark",
                             paper_bgcolor="#090909",
                             plot_bgcolor="#111318",
                             font={"color": "#E5E7EB"},
-                            xaxis_title="Direção",
-                            yaxis_title="P&L líquido (USDT)",
+                            xaxis_title="P&L líquido (USDT)",
+                            yaxis_title="",
+                            yaxis={"categoryorder": "array", "categoryarray": ["LONG", "SHORT"]},
                             height=330,
-                            margin={"l": 12, "r": 12, "t": 48, "b": 38},
-                        )
-                        st.plotly_chart(direction_fig, use_container_width=True)
+                            margin={"l": 55, "r": 18, "t": 48, "b": 38},
+                            showlegend=False,
+                        )                        st.plotly_chart(direction_fig, use_container_width=True)
     else:
         st.info("Aguardando os primeiros sinais LONG/SHORT confirmados para iniciar as simulações.")
 
