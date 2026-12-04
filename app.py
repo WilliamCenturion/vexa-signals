@@ -1299,7 +1299,7 @@ try:
 
             card_cols = st.columns(3, gap="small")
             for index, (_, row) in enumerate(cards_view.iterrows()):
-                with card_cols[index % 2]:
+                with card_cols[index % 3]:
                     with st.container(border=True):
                         signal = str(row.get("signal", "AGUARDAR"))
                         status = str(row.get("opportunity_status", "SEM SINAL"))
