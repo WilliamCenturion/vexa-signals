@@ -983,25 +983,201 @@ def render_paper_trading_dashboard():
                     "P&L LÍQ.": "{:+.4f}", "SCORE": "{:.0f}",
                 })
             )
-            equity_curve = closed.copy()
-            equity_curve["net_pnl"] = pd.to_numeric(equity_curve["net_pnl"], errors="coerce").fillna(0)
-            equity_curve["closed_at"] = pd.to_datetime(equity_curve["closed_at"], utc=True, errors="coerce")
-            equity_curve = equity_curve.sort_values("closed_at")
-            equity_curve["equity"] = PAPER_INITIAL_CAPITAL + equity_curve["net_pnl"].cumsum()
-            fig = go.Figure()
-            fig.add_trace(go.Scatter(
-                x=equity_curve["closed_at"].dt.tz_convert(BR_TZ).dt.tz_localize(None),
-                y=equity_curve["equity"], mode="lines+markers", name="Patrimônio",
-                line={"color": "#D6B84A", "width": 2},
-            ))
-            fig.update_layout(
-                title="Evolução do patrimônio simulado",
-                template="plotly_dark", paper_bgcolor="#090909",
-                plot_bgcolor="#090909", font={"color": "#F5F5F5"},
-                xaxis_title="Horário de Brasília", yaxis_title="USDT",
-                height=320, margin={"l": 12, "r": 24, "t": 48, "b": 36},
-            )
-            st.plotly_chart(fig, use_container_width=True)
+            # Base analítica: somente operações com quantidade e exposição válidas.
+            chart_data = closed.copy()
+            chart_data["net_pnl"] = pd.to_numeric(chart_data["net_pnl"], errors="coerce")
+            chart_data["quantity"] = pd.to_numeric(chart_data["quantity"], errors="coerce")
+            chart_data["notional_usdt"] = pd.to_numeric(chart_data["notional_usdt"], errors="coerce")
+            chart_data["closed_at"] = pd.to_datetime(chart_data["closed_at"], utc=True, errors="coerce")
+            chart_data = chart_data[
+                (chart_data["quantity"] > 0)
+                & (chart_data["notional_usdt"] > 0)
+                & chart_data["net_pnl"].notna()
+                & chart_data["closed_at"].notna()
+            ].copy()
+
+            st.markdown("### Análise gráfica")
+            if chart_data.empty:
+                st.info("Ainda não há operações válidas suficientes para montar os gráficos.")
+            else:
+                filter_col1, filter_col2 = st.columns(2)
+                exchanges = ["Todas"] + sorted(chart_data["exchange"].dropna().astype(str).unique().tolist())
+                timeframes = ["Todos"] + sorted(chart_data["timeframe"].dropna().astype(str).unique().tolist())
+                with filter_col1:
+                    selected_exchange = st.selectbox(
+                        "Corretora para análise", exchanges,
+                        index=exchanges.index("Hyperliquid") if "Hyperliquid" in exchanges else 0,
+                        key="analytics_exchange_filter",
+                    )
+                with filter_col2:
+                    selected_timeframe = st.selectbox(
+                        "Timeframe para análise", timeframes,
+                        index=timeframes.index("15m") if "15m" in timeframes else 0,
+                        key="analytics_timeframe_filter",
+                    )
+
+                analysis_data = chart_data.copy()
+                if selected_exchange != "Todas":
+                    analysis_data = analysis_data[analysis_data["exchange"] == selected_exchange]
+                if selected_timeframe != "Todos":
+                    analysis_data = analysis_data[analysis_data["timeframe"] == selected_timeframe]
+                analysis_data = analysis_data.sort_values("closed_at").copy()
+
+                st.caption(
+                    f"Recorte: {selected_exchange} · {selected_timeframe} · "
+                    f"{len(analysis_data)} operações válidas encerradas. "
+                    "Registros com quantidade ou exposição zerada são excluídos dos gráficos."
+                )
+
+                if analysis_data.empty:
+                    st.info("Não há operações válidas para essa combinação de filtros.")
+                else:
+                    analysis_data["net_pnl"] = analysis_data["net_pnl"].astype(float)
+                    analysis_data["pnl_cumulative"] = analysis_data["net_pnl"].cumsum()
+                    analysis_data["equity_curve"] = PAPER_INITIAL_CAPITAL + analysis_data["pnl_cumulative"]
+                    analysis_data["closed_at_local"] = (
+                        analysis_data["closed_at"].dt.tz_convert(BR_TZ).dt.tz_localize(None)
+                    )
+
+                    chart_left, chart_right = st.columns(2, gap="medium")
+
+                    with chart_left:
+                        equity_fig = go.Figure()
+                        equity_fig.add_trace(go.Scatter(
+                            x=analysis_data["closed_at_local"],
+                            y=analysis_data["equity_curve"],
+                            mode="lines+markers",
+                            name="Patrimônio",
+                            line={"color": "#D6B84A", "width": 2.5},
+                            marker={"size": 5, "color": "#D6B84A"},
+                            fill="tozeroy",
+                            fillcolor="rgba(214,184,74,0.08)",
+                            hovertemplate="%{x|%d/%m/%Y %H:%M}<br>Patrimônio: %{y:.4f} USDT<extra></extra>",
+                        ))
+                        equity_fig.add_hline(
+                            y=PAPER_INITIAL_CAPITAL,
+                            line_dash="dot",
+                            line_color="#777777",
+                            annotation_text="Capital inicial",
+                        )
+                        equity_fig.update_layout(
+                            title="Evolução do patrimônio",
+                            template="plotly_dark",
+                            paper_bgcolor="#090909",
+                            plot_bgcolor="#111318",
+                            font={"color": "#E5E7EB"},
+                            xaxis_title="Fechamento",
+                            yaxis_title="USDT",
+                            height=330,
+                            margin={"l": 12, "r": 12, "t": 48, "b": 38},
+                            hovermode="x unified",
+                        )
+                        st.plotly_chart(equity_fig, use_container_width=True)
+
+                    with chart_right:
+                        pnl_fig = go.Figure()
+                        pnl_fig.add_trace(go.Scatter(
+                            x=analysis_data["closed_at_local"],
+                            y=analysis_data["pnl_cumulative"],
+                            mode="lines+markers",
+                            name="P&L acumulado",
+                            line={"color": "#4ade80", "width": 2.5},
+                            marker={"size": 5},
+                            fill="tozeroy",
+                            fillcolor="rgba(74,222,128,0.08)",
+                            hovertemplate="%{x|%d/%m/%Y %H:%M}<br>P&L: %{y:+.4f} USDT<extra></extra>",
+                        ))
+                        pnl_fig.add_hline(y=0, line_dash="dot", line_color="#888888")
+                        pnl_fig.update_layout(
+                            title="P&L líquido acumulado",
+                            template="plotly_dark",
+                            paper_bgcolor="#090909",
+                            plot_bgcolor="#111318",
+                            font={"color": "#E5E7EB"},
+                            xaxis_title="Fechamento",
+                            yaxis_title="USDT",
+                            height=330,
+                            margin={"l": 12, "r": 12, "t": 48, "b": 38},
+                            hovermode="x unified",
+                        )
+                        st.plotly_chart(pnl_fig, use_container_width=True)
+
+                    asset_stats = (
+                        analysis_data.groupby("symbol", as_index=False)
+                        .agg(total_pnl=("net_pnl", "sum"), operations=("net_pnl", "count"))
+                        .sort_values("total_pnl", ascending=True)
+                    )
+                    direction_stats = (
+                        analysis_data.groupby("direction", as_index=False)
+                        .agg(
+                            total_pnl=("net_pnl", "sum"),
+                            operations=("net_pnl", "count"),
+                            wins=("net_pnl", lambda values: int((values > 0).sum())),
+                        )
+                    )
+                    direction_stats["win_rate"] = (
+                        direction_stats["wins"] / direction_stats["operations"] * 100
+                    )
+
+                    chart_left2, chart_right2 = st.columns(2, gap="medium")
+                    with chart_left2:
+                        asset_fig = go.Figure()
+                        asset_colors = [
+                            "#4ade80" if value >= 0 else "#f87171"
+                            for value in asset_stats["total_pnl"]
+                        ]
+                        asset_fig.add_trace(go.Bar(
+                            x=asset_stats["total_pnl"],
+                            y=asset_stats["symbol"],
+                            orientation="h",
+                            marker={"color": asset_colors},
+                            customdata=asset_stats[["operations"]],
+                            hovertemplate="%{y}<br>P&L: %{x:+.4f} USDT<br>Operações: %{customdata[0]}<extra></extra>",
+                        ))
+                        asset_fig.add_vline(x=0, line_color="#888888", line_dash="dot")
+                        asset_fig.update_layout(
+                            title="Resultado líquido por ativo",
+                            template="plotly_dark",
+                            paper_bgcolor="#090909",
+                            plot_bgcolor="#111318",
+                            font={"color": "#E5E7EB"},
+                            xaxis_title="P&L líquido (USDT)",
+                            yaxis_title="",
+                            height=330,
+                            margin={"l": 12, "r": 12, "t": 48, "b": 38},
+                        )
+                        st.plotly_chart(asset_fig, use_container_width=True)
+
+                    with chart_right2:
+                        direction_fig = go.Figure()
+                        direction_colors = [
+                            "#4ade80" if direction == "LONG" else "#f87171"
+                            for direction in direction_stats["direction"]
+                        ]
+                        direction_fig.add_trace(go.Bar(
+                            x=direction_stats["direction"],
+                            y=direction_stats["total_pnl"],
+                            marker={"color": direction_colors},
+                            customdata=direction_stats[["operations", "win_rate"]],
+                            hovertemplate=(
+                                "%{x}<br>P&L: %{y:+.4f} USDT"
+                                "<br>Operações: %{customdata[0]}"
+                                "<br>Win rate: %{customdata[1]:.1f}%<extra></extra>"
+                            ),
+                        ))
+                        direction_fig.add_hline(y=0, line_color="#888888", line_dash="dot")
+                        direction_fig.update_layout(
+                            title="Desempenho LONG vs. SHORT",
+                            template="plotly_dark",
+                            paper_bgcolor="#090909",
+                            plot_bgcolor="#111318",
+                            font={"color": "#E5E7EB"},
+                            xaxis_title="Direção",
+                            yaxis_title="P&L líquido (USDT)",
+                            height=330,
+                            margin={"l": 12, "r": 12, "t": 48, "b": 38},
+                        )
+                        st.plotly_chart(direction_fig, use_container_width=True)
     else:
         st.info("Aguardando os primeiros sinais LONG/SHORT confirmados para iniciar as simulações.")
 
