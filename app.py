@@ -968,21 +968,21 @@ def render_paper_trading_dashboard():
                 })
             )
 
-        st.markdown("### Histórico de operações")
-        if closed.empty:
-            st.info("Ainda não existem operações simuladas encerradas.")
-        else:
-            closed_cols = ["CORRETORA", "ATIVO", "TF", "DIREÇÃO", "ABERTURA",
-                           "ENTRADA", "SAÍDA", "MOTIVO", "P&L BRUTO", "TAXAS",
-                           "P&L LÍQ.", "FECHAMENTO", "SCORE"]
-            closed_table = display[display["STATUS"] == "CLOSED"][closed_cols].copy()
-            st.table(
-                style_analytics_table(closed_table, {
-                    "ENTRADA": format_price, "SAÍDA": format_price,
-                    "P&L BRUTO": "{:+.4f}", "TAXAS": "{:.4f}",
-                    "P&L LÍQ.": "{:+.4f}", "SCORE": "{:.0f}",
-                })
-            )
+        with st.expander(f"Histórico de operações encerradas · {len(closed)} registros", expanded=False):
+            if closed.empty:
+                st.info("Ainda não existem operações simuladas encerradas.")
+            else:
+                closed_cols = ["CORRETORA", "ATIVO", "TF", "DIREÇÃO", "ABERTURA",
+                               "ENTRADA", "SAÍDA", "MOTIVO", "P&L BRUTO", "TAXAS",
+                               "P&L LÍQ.", "FECHAMENTO", "SCORE"]
+                closed_table = display[display["STATUS"] == "CLOSED"][closed_cols].copy()
+                st.table(
+                    style_analytics_table(closed_table, {
+                        "ENTRADA": format_price, "SAÍDA": format_price,
+                        "P&L BRUTO": "{:+.4f}", "TAXAS": "{:.4f}",
+                        "P&L LÍQ.": "{:+.4f}", "SCORE": "{:.0f}",
+                    })
+                )
             # Base analítica: somente operações com quantidade e exposição válidas.
             chart_data = closed.copy()
             chart_data["net_pnl"] = pd.to_numeric(chart_data["net_pnl"], errors="coerce")
