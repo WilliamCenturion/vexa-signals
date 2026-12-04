@@ -1262,17 +1262,77 @@ try:
     scanner_tab, analytics_tab = st.tabs(["MARKET SCANNER", "VEXA ANALYTICS"])
 
     with scanner_tab:
-        # Visão compacta: uma tabela reúne sinais confirmados e em formação.
+        # Scanner visual: cores semânticas, score em barra e métricas legíveis.
         display_cols = [
             "exchange", "symbol", "signal", "opportunity_status",
             "signal_score", "context_4h", "context_1h", "context_15m", "rsi", "adx", "rvol"
         ]
         st.markdown("## VEXA — MARKET SCANNER")
+        scanner_view = view[display_cols].copy()
+        scanner_view = scanner_view.rename(columns={
+            "exchange": "EXCHANGE", "symbol": "ATIVO", "signal": "SINAL",
+            "opportunity_status": "STATUS", "signal_score": "SCORE",
+            "context_4h": "4H", "context_1h": "1H", "context_15m": "15M",
+            "rsi": "RSI", "adx": "ADX", "rvol": "RVOL",
+        })
+
+        signal_labels = {"LONG": "🟢 LONG", "SHORT": "🔴 SHORT", "AGUARDAR": "⏸ AGUARDAR"}
+        status_labels = {
+            "CONFIRMADO": "● CONFIRMADO",
+            "EM FORMAÇÃO": "◉ EM FORMAÇÃO",
+            "SEM SINAL": "— SEM SINAL",
+            "BLOQUEADO — ENTRADA ESTICADA": "⚠ ENTRADA ESTICADA",
+        }
+        context_labels = {"ALTA": "▲ ALTA", "BAIXA": "▼ BAIXA", "LATERAL": "◆ LATERAL"}
+        scanner_view["SINAL"] = scanner_view["SINAL"].map(signal_labels).fillna(scanner_view["SINAL"])
+        scanner_view["STATUS"] = scanner_view["STATUS"].map(status_labels).fillna(scanner_view["STATUS"])
+        for col in ["4H", "1H", "15M"]:
+            scanner_view[col] = scanner_view[col].map(context_labels).fillna(scanner_view[col])
+        for col in ["RSI", "ADX", "RVOL"]:
+            scanner_view[col] = pd.to_numeric(scanner_view[col], errors="coerce").round(1)
+
+        def scanner_cell_style(value):
+            value = str(value)
+            if "LONG" in value or "ALTA" in value or "CONFIRMADO" in value:
+                return "background-color: rgba(34, 197, 94, 0.13); color: #86efac; font-weight: 700;"
+            if "SHORT" in value or "BAIXA" in value or "ESTICADA" in value:
+                return "background-color: rgba(239, 68, 68, 0.13); color: #fca5a5; font-weight: 700;"
+            if "AGUARDAR" in value or "FORMAÇÃO" in value or "LATERAL" in value:
+                return "background-color: rgba(214, 184, 74, 0.12); color: #e8d58a; font-weight: 600;"
+            return "color: #d1d5db;"
+
+        styled_scanner = (
+            scanner_view.style
+            .map(scanner_cell_style, subset=["SINAL", "STATUS", "4H", "1H", "15M"])
+            .format({"SCORE": "{:.0f}", "RSI": "{:.1f}", "ADX": "{:.1f}", "RVOL": "{:.2f}x"})
+            .set_properties(**{
+                "background-color": "#111318",
+                "border-color": "#292d35",
+                "color": "#e5e7eb",
+                "font-size": "13px",
+                "padding": "9px 10px",
+            })
+            .set_table_styles([
+                {"selector": "th", "props": [
+                    ("background-color", "#20242c"), ("color", "#d6b84a"),
+                    ("font-weight", "700"), ("border-color", "#343a46"),
+                    ("text-transform", "uppercase"), ("font-size", "11px"),
+                ]},
+                {"selector": "td", "props": [("border-color", "#292d35")]},
+            ])
+        )
         st.dataframe(
-            view[display_cols],
+            styled_scanner,
             use_container_width=True,
             hide_index=True,
-            height=360,
+            height=420,
+            column_config={
+                "SCORE": st.column_config.ProgressColumn(
+                    "SCORE", min_value=0, max_value=100, format="%d"
+                ),
+                "ATIVO": st.column_config.TextColumn("ATIVO", width="small"),
+                "EXCHANGE": st.column_config.TextColumn("EXCHANGE", width="small"),
+            },
         )
     
         # Gráficos de sinais confirmados ficam recolhidos para reduzir ruído visual.
