@@ -899,11 +899,42 @@ def render_paper_trading_dashboard():
                 ("font-weight", "700"), ("border-color", "#343a46"),
                 ("font-size", "10px"), ("text-transform", "uppercase"),
             ]},
+            {"selector": "tbody tr:nth-child(even) td", "props": [
+                ("background-color", "#191c22"),
+            ]},
+            {"selector": "tbody tr:hover td", "props": [
+                ("background-color", "#252a33"),
+            ]},
             {"selector": "td", "props": [("border-color", "#292d35")]},
         ])
         if numeric_formats:
             styled = styled.format(numeric_formats, na_rep="—")
+
+        pnl_columns = [col for col in ["P&L BRUTO", "P&L LÍQ."] if col in frame.columns]
+        if pnl_columns:
+            def pnl_color(value):
+                try:
+                    amount = float(value)
+                except (TypeError, ValueError):
+                    return "color: #9ca3af;"
+                if amount > 0:
+                    return "color: #4ade80; font-weight: 700;"
+                if amount < 0:
+                    return "color: #f87171; font-weight: 700;"
+                return "color: #d1d5db;"
+            styled = styled.map(pnl_color, subset=pnl_columns)
+
         return styled
+
+    def format_price(value):
+        try:
+            price = float(value)
+        except (TypeError, ValueError):
+            return "—"
+        if not np.isfinite(price):
+            return "—"
+        decimals = 2 if abs(price) >= 100 else (3 if abs(price) >= 1 else 5)
+        return f"{price:,.{decimals}f}"
 
     if not trades.empty:
         display = trades.copy()
@@ -932,7 +963,7 @@ def render_paper_trading_dashboard():
             open_table = display[display["STATUS"] == "OPEN"][open_cols].copy()
             st.dataframe(
                 style_analytics_table(open_table, {
-                    "ENTRADA": "{:.5f}", "STOP": "{:.5f}", "ALVO": "{:.5f}",
+                    "ENTRADA": format_price, "STOP": format_price, "ALVO": format_price,
                     "EXPOSIÇÃO": "{:.2f}", "RISCO": "{:.3f}", "SCORE": "{:.0f}",
                 }),
                 use_container_width=True, hide_index=True,
@@ -948,7 +979,7 @@ def render_paper_trading_dashboard():
             closed_table = display[display["STATUS"] == "CLOSED"][closed_cols].copy()
             st.dataframe(
                 style_analytics_table(closed_table, {
-                    "ENTRADA": "{:.5f}", "SAÍDA": "{:.5f}",
+                    "ENTRADA": format_price, "SAÍDA": format_price,
                     "P&L BRUTO": "{:+.4f}", "TAXAS": "{:.4f}",
                     "P&L LÍQ.": "{:+.4f}", "SCORE": "{:.0f}",
                 }),
