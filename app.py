@@ -1026,7 +1026,9 @@ def render_paper_trading_dashboard():
                 st.caption(
                     f"Recorte: {selected_exchange} · {selected_timeframe} · "
                     f"{len(analysis_data)} operações válidas encerradas. "
-                    "Registros com quantidade ou exposição zerada são excluídos dos gráficos."
+                    "Registros com quantidade ou exposição zerada são excluídos dos gráficos. "
+                    "A curva de patrimônio é reconstruída usando o capital inicial configurado "
+                    "e o P&L líquido deste recorte; não representa saldo de carteira externa."
                 )
 
                 if analysis_data.empty:
@@ -1050,8 +1052,6 @@ def render_paper_trading_dashboard():
                             name="Patrimônio",
                             line={"color": "#D6B84A", "width": 2.5},
                             marker={"size": 5, "color": "#D6B84A"},
-                            fill="tozeroy",
-                            fillcolor="rgba(214,184,74,0.08)",
                             hovertemplate="%{x|%d/%m/%Y %H:%M}<br>Patrimônio: %{y:.4f} USDT<extra></extra>",
                         ))
                         equity_fig.add_hline(
