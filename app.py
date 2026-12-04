@@ -961,12 +961,11 @@ def render_paper_trading_dashboard():
             open_cols = ["CORRETORA", "ATIVO", "TF", "DIREÇÃO", "STATUS", "ABERTURA",
                          "ENTRADA", "STOP", "ALVO", "EXPOSIÇÃO", "RISCO", "SCORE"]
             open_table = display[display["STATUS"] == "OPEN"][open_cols].copy()
-            st.dataframe(
+            st.table(
                 style_analytics_table(open_table, {
                     "ENTRADA": format_price, "STOP": format_price, "ALVO": format_price,
                     "EXPOSIÇÃO": "{:.2f}", "RISCO": "{:.3f}", "SCORE": "{:.0f}",
-                }),
-                use_container_width=True, hide_index=True,
+                })
             )
 
         st.markdown("### Histórico de operações")
@@ -977,13 +976,12 @@ def render_paper_trading_dashboard():
                            "ENTRADA", "SAÍDA", "MOTIVO", "P&L BRUTO", "TAXAS",
                            "P&L LÍQ.", "FECHAMENTO", "SCORE"]
             closed_table = display[display["STATUS"] == "CLOSED"][closed_cols].copy()
-            st.dataframe(
+            st.table(
                 style_analytics_table(closed_table, {
                     "ENTRADA": format_price, "SAÍDA": format_price,
                     "P&L BRUTO": "{:+.4f}", "TAXAS": "{:.4f}",
                     "P&L LÍQ.": "{:+.4f}", "SCORE": "{:.0f}",
-                }),
-                use_container_width=True, hide_index=True,
+                })
             )
             equity_curve = closed.copy()
             equity_curve["net_pnl"] = pd.to_numeric(equity_curve["net_pnl"], errors="coerce").fillna(0)
