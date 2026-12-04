@@ -843,14 +843,13 @@ def render_paper_trading_dashboard():
         max_drawdown = 0.0
         average_r = 0.0
 
-    def analytics_kpi(label, value, accent="#d6b84a", note=""):
+    def analytics_kpi(label, value, accent="#d6b84a"):
         st.markdown(
             f'<div style="background:#15171c;border:1px solid #34302a;border-radius:10px;'
             f'padding:12px 13px;min-height:88px;">'
             f'<div style="font-size:10px;letter-spacing:.45px;color:#a1a1aa;font-weight:700;">{label}</div>'
             f'<div style="font-size:clamp(17px,2vw,25px);line-height:1.2;color:{accent};'
             f'font-weight:750;margin-top:9px;white-space:nowrap;">{value}</div>'
-            f'{f"<div style=font-size:10px;color:#71717a;margin-top:4px>{note}</div>" if note else ""}'
             f'</div>',
             unsafe_allow_html=True,
         )
