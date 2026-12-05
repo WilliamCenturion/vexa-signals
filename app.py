@@ -1567,6 +1567,19 @@ try:
                 value = pd.to_numeric(pd.Series([row.get(key)]), errors="coerce").iloc[0]
                 return f"{value:.{digits}f}{suffix}" if pd.notna(value) else "—"
 
+            def card_price(row, key):
+                value = pd.to_numeric(pd.Series([row.get(key)]), errors="coerce").iloc[0]
+                if pd.isna(value) or not np.isfinite(value):
+                    return "—"
+                absolute = abs(float(value))
+                digits = (
+                    2 if absolute >= 100 else
+                    4 if absolute >= 1 else
+                    6 if absolute >= 0.01 else
+                    8 if absolute >= 0.0001 else 10
+                )
+                return f"{value:,.{digits}f}"
+
             def context_badge(value):
                 palette = {
                     "ALTA": ("#123b2a", "#86efac", "▲"),
@@ -1672,6 +1685,35 @@ try:
                             + '</div>'
                         )
                         st.markdown(metrics_html, unsafe_allow_html=True)
+
+                        # ENTRY, SL e TP aparecem apenas em oportunidades confirmadas.
+                        if status == "CONFIRMADO" and signal in ("LONG", "SHORT"):
+                            level_items = [
+                                ("ENTRY", "entry", "#f5c518"),
+                                ("STOP LOSS", "stop_loss", "#f87171"),
+                                ("TAKE PROFIT", "take_profit", "#4ade80"),
+                            ]
+                            levels_html = (
+                                '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));'
+                                'gap:6px;margin-top:7px;">'
+                                + ''.join([
+                                    f'<div style="background:#17191f;border:1px solid #30343d;border-radius:7px;'
+                                    f'padding:7px 8px;min-width:0;">'
+                                    f'<div style="font-size:9px;color:#9ca3af;white-space:nowrap;">{label}</div>'
+                                    f'<div style="font-size:clamp(11px,1.15vw,14px);font-weight:750;'
+                                    f'color:{accent};margin-top:3px;overflow-wrap:anywhere;">'
+                                    f'{card_price(row, key)}</div></div>'
+                                    for label, key, accent in level_items
+                                ])
+                                + '</div>'
+                            )
+                            st.markdown(levels_html, unsafe_allow_html=True)
+                            risk_reward = str(row.get("risk_reward", "—"))
+                            st.markdown(
+                                f'<div style="text-align:right;font-size:9px;color:#9ca3af;margin-top:5px;">'
+                                f'RISK / REWARD: <span style="color:#d6b84a;font-weight:750;">{risk_reward}</span></div>',
+                                unsafe_allow_html=True,
+                            )
     
         # Gráficos de sinais confirmados ficam recolhidos para reduzir ruído visual.
         if not confirmed.empty:
