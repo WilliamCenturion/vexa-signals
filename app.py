@@ -466,6 +466,11 @@ def save_confirmed_opportunities(frame):
     if frame.empty:
         return 0
 
+    # Defesa adicional: somente sinais originados na Hyperliquid entram no histórico.
+    frame = frame[frame["exchange"] == "Hyperliquid"].copy()
+    if frame.empty:
+        return 0
+
     records = []
     for row in frame.to_dict("records"):
         records.append({
@@ -564,7 +569,13 @@ def paper_equity_and_exposure():
 
 
 def paper_open_confirmed_signals(confirmed_frame):
-    """Abre uma simulação por sinal confirmado; a chave única impede duplicatas."""
+    """Abre simulações somente para sinais confirmados da Hyperliquid."""
+    if confirmed_frame.empty:
+        return 0, []
+
+    confirmed_frame = confirmed_frame[
+        confirmed_frame["exchange"] == "Hyperliquid"
+    ].copy()
     if confirmed_frame.empty:
         return 0, []
 
