@@ -535,9 +535,10 @@ def confirm_opportunity(opportunity_id):
 # ============================================================
 # VEXA PAPER TRADING — simulação independente, sem ordens reais
 # ============================================================
-PAPER_INITIAL_CAPITAL = 20.0
+PAPER_INITIAL_CAPITAL = 30.0
 PAPER_RISK_PCT = 0.02
-PAPER_MAX_EXPOSURE_PCT = 0.33  # exposição máxima por operação: 33% do patrimônio
+PAPER_MIN_NOTIONAL = 8.0  # exposição nocional mínima desejada por operação
+PAPER_MAX_EXPOSURE_PCT = 0.50  # exposição máxima por operação: 50% do patrimônio
 PAPER_FEE_RATE = 0.0005  # estimativa: 0,05% por lado
 PAPER_MAX_OPEN_TRADES = 10
 
@@ -610,20 +611,25 @@ def paper_open_confirmed_signals(confirmed_frame):
         ):
             continue
 
-        # Risco-alvo de 2%, com limite de 33% de exposição por operação.
-        # Também respeita o capital ainda não comprometido; sem alavancagem.
+        # Dimensionamento por exposição nocional, preservando o teto de risco.
+        # Cada posição busca no mínimo 8 USDT e no máximo 50% do patrimônio.
+        # O conjunto das posições abertas não pode exceder o patrimônio disponível.
         risk_budget = equity * PAPER_RISK_PCT
         max_exposure_per_trade = equity * PAPER_MAX_EXPOSURE_PCT
-        available_capital = max(0.0, equity - exposure)
+        available_notional = max(0.0, equity - exposure)
         quantity_by_risk = risk_budget / distance
-        quantity_by_cash = available_capital / entry
+        quantity_by_available = available_notional / entry
         quantity_by_exposure = max_exposure_per_trade / entry
-        quantity = min(quantity_by_risk, quantity_by_cash, quantity_by_exposure)
+        quantity = min(quantity_by_risk, quantity_by_available, quantity_by_exposure)
         if not np.isfinite(quantity) or quantity <= 0:
             continue
 
         notional = quantity * entry
-        if not np.isfinite(notional) or notional <= 0:
+        if not np.isfinite(notional) or notional < PAPER_MIN_NOTIONAL:
+            messages.append(
+                f"{row['symbol']}: sinal ignorado; exposição compatível com o limite de risco "
+                f"ficou abaixo do mínimo de {PAPER_MIN_NOTIONAL:.2f} USDT."
+            )
             continue
 
         actual_risk = quantity * distance
