@@ -98,7 +98,6 @@ small { color:#B7A96B !important; }
 """, unsafe_allow_html=True)
 
 BASE_HL = "https://api.hyperliquid.xyz/info"
-BASE_BG = "https://api.bitget.com"
 HEADERS = {"User-Agent": "VEXA-Signals", "Accept": "application/json"}
 TIMEFRAME = "15m"  # timeframe das novas operações simuladas
 SCANNER_CONTEXT_TIMEFRAME = "4h"
@@ -190,24 +189,7 @@ def get_candles(market):
             "volume": float(x["v"])
         } for x in raw])
     else:
-        r = requests.get(
-            f"{BASE_BG}/api/v2/mix/market/candles",
-            params={"symbol": market["symbol"], "productType": "USDT-FUTURES",
-                    "granularity": {"5m": "5m", "15m": "15m", "1h": "1H", "4h": "4H", "1d": "1D"}.get(TIMEFRAME, "15m"), "limit": str(CANDLE_LIMIT)},
-            headers=HEADERS, timeout=20
-        )
-        r.raise_for_status()
-        data = r.json()
-        if data.get("code") != "00000":
-            raise RuntimeError(data.get("msg", "Bitget candles error"))
-        raw = data.get("data", [])
-        # Bitget v2 candle: [ts, open, high, low, close, baseVolume, quoteVolume]
-        df = pd.DataFrame([{
-            "timestamp": int(x[0]),
-            "open": float(x[1]), "high": float(x[2]),
-            "low": float(x[3]), "close": float(x[4]),
-            "volume": float(x[6] if len(x) > 6 else x[5])
-        } for x in raw])
+        raise ValueError("Exchange não suportada: a VEXA opera exclusivamente na Hyperliquid.")
 
     if df.empty:
         raise ValueError("Sem candles retornados")
@@ -248,57 +230,30 @@ def get_chart_candles(exchange, symbol, chart_timeframe="15m", anchor_ms=None,
         start_ms = max(0, int(anchor_ms) - bars_before * interval_ms)
         end_ms = min(now_ms, int(anchor_ms) + bars_after * interval_ms)
 
-    if exchange == "Hyperliquid":
-        request = {
-            "type": "candleSnapshot",
-            "req": {
-                "coin": symbol,
-                "interval": chart_timeframe,
-                "startTime": start_ms,
-                "endTime": end_ms,
-            },
-        }
-        response = requests.post(
-            BASE_HL, json=request, headers=HEADERS, timeout=20
-        )
-        response.raise_for_status()
-        raw = response.json()
-        rows = [{
-            "timestamp": int(item["t"]),
-            "open": float(item["o"]),
-            "high": float(item["h"]),
-            "low": float(item["l"]),
-            "close": float(item["c"]),
-            "volume": float(item["v"]),
-        } for item in raw]
-    else:
-        params = {
-            "symbol": symbol,
-            "productType": "USDT-FUTURES",
-            "granularity": {"5m": "5m", "15m": "15m", "1h": "1H", "4h": "4H", "1d": "1D"}.get(chart_timeframe, "15m"),
-            "startTime": str(start_ms),
-            "endTime": str(end_ms),
-            "limit": "300",
-        }
-        response = requests.get(
-            f"{BASE_BG}/api/v2/mix/market/candles",
-            params=params,
-            headers=HEADERS,
-            timeout=20,
-        )
-        response.raise_for_status()
-        payload = response.json()
-        if payload.get("code") != "00000":
-            raise RuntimeError(payload.get("msg", "Bitget chart candles error"))
-        raw = payload.get("data", [])
-        rows = [{
-            "timestamp": int(item[0]),
-            "open": float(item[1]),
-            "high": float(item[2]),
-            "low": float(item[3]),
-            "close": float(item[4]),
-            "volume": float(item[6] if len(item) > 6 else item[5]),
-        } for item in raw]
+    if exchange != "Hyperliquid":
+        raise ValueError("Exchange não suportada: a VEXA opera exclusivamente na Hyperliquid.")
+    request = {
+        "type": "candleSnapshot",
+        "req": {
+            "coin": symbol,
+            "interval": chart_timeframe,
+            "startTime": start_ms,
+            "endTime": end_ms,
+        },
+    }
+    response = requests.post(
+        BASE_HL, json=request, headers=HEADERS, timeout=20
+    )
+    response.raise_for_status()
+    raw = response.json()
+    rows = [{
+        "timestamp": int(item["t"]),
+        "open": float(item["o"]),
+        "high": float(item["h"]),
+        "low": float(item["l"]),
+        "close": float(item["c"]),
+        "volume": float(item["v"]),
+    } for item in raw]
 
     candles = pd.DataFrame(rows)
     if candles.empty:
@@ -511,6 +466,11 @@ def save_confirmed_opportunities(frame):
     if frame.empty:
         return 0
 
+    # Defesa adicional: somente sinais originados na Hyperliquid entram no histórico.
+    frame = frame[frame["exchange"] == "Hyperliquid"].copy()
+    if frame.empty:
+        return 0
+
     records = []
     for row in frame.to_dict("records"):
         records.append({
@@ -552,6 +512,7 @@ def load_opportunity_history(limit=200):
             "select": "id,detected_at,exchange,symbol,direction,timeframe,status,entry,stop_loss,take_profit,signal_score,rsi,adx,rvol,candle_timestamp",
             "order": "detected_at.desc",
             "limit": str(limit),
+            "exchange": "eq.Hyperliquid",
         },
     )
     return pd.DataFrame(response.json())
@@ -586,6 +547,7 @@ def paper_load_trades(status=None, limit=1000):
         "select": "*",
         "order": "created_at.desc",
         "limit": str(limit),
+        "exchange": "eq.Hyperliquid",
     }
     if status:
         params["status"] = f"eq.{status}"
@@ -607,7 +569,13 @@ def paper_equity_and_exposure():
 
 
 def paper_open_confirmed_signals(confirmed_frame):
-    """Abre uma simulação por sinal confirmado; a chave única impede duplicatas."""
+    """Abre simulações somente para sinais confirmados da Hyperliquid."""
+    if confirmed_frame.empty:
+        return 0, []
+
+    confirmed_frame = confirmed_frame[
+        confirmed_frame["exchange"] == "Hyperliquid"
+    ].copy()
     if confirmed_frame.empty:
         return 0, []
 
@@ -1473,12 +1441,8 @@ try:
         ]
         preferred_index = next(
             (i for i, item in enumerate(chart_market_options)
-             if item["symbol"] == "BTCUSDT" and item["exchange"] == "Bitget"),
-            next(
-                (i for i, item in enumerate(chart_market_options)
-                 if item["symbol"] in ("BTC", "BTCUSDT")),
-                0,
-            ),
+             if item["symbol"] == "BTC"),
+            0,
         )
         selected_chart_label = st.selectbox(
             "Ativo do gráfico",
@@ -1522,22 +1486,17 @@ try:
     c5.metric("FALHAS", len(errors))
 
     with st.expander("⚙️ FILTROS AVANÇADOS", expanded=False):
-        filter_col1, filter_col2, filter_col3 = st.columns(3)
+        filter_col1, filter_col2 = st.columns(2)
         with filter_col1:
-            exchange_filter = st.multiselect(
-                "Corretora", ["Bitget", "Hyperliquid"],
-                default=["Bitget", "Hyperliquid"]
-            )
-        with filter_col2:
             direction_filter = st.multiselect(
                 "Direção", ["LONG", "SHORT", "AGUARDAR"],
                 default=["LONG", "SHORT", "AGUARDAR"]
             )
-        with filter_col3:
+        with filter_col2:
             min_score = st.slider("Pontuação mínima", 0, 100, 0, 5)
 
     view = df[
-        df["exchange"].isin(exchange_filter)
+        (df["exchange"] == "Hyperliquid")
         & df["signal"].isin(direction_filter)
         & (df["signal_score"] >= min_score)
     ].copy()
