@@ -1310,11 +1310,38 @@ def analyze_market(market):
     elif direction_score >= 45:
         opportunity = "EM FORMAÇÃO"
 
+    # Stop estrutural no timeframe de entrada (15M):
+    # usa extremos das últimas 12 velas fechadas, com buffer de 0,25 ATR.
+    # O alvo mantém relação risco/retorno de 1:1,5 calculada sobre o stop real.
     entry = sl = tp = np.nan
-    if signal == "LONG" and atr > 0:
-        entry, sl, tp = price, price - 1.2 * atr, price + 1.8 * atr
-    elif signal == "SHORT" and atr > 0:
-        entry, sl, tp = price, price + 1.2 * atr, price - 1.8 * atr
+    if signal in ("LONG", "SHORT") and atr > 0 and np.isfinite(atr):
+        structure = trigger.tail(12)
+        if len(structure) == 12:
+            if signal == "LONG":
+                structural_low = float(structure["low"].min())
+                candidate_sl = structural_low - 0.25 * atr
+                risk_distance = price - candidate_sl
+                if np.isfinite(candidate_sl) and risk_distance > 0:
+                    entry = price
+                    sl = candidate_sl
+                    tp = entry + 1.5 * risk_distance
+            elif signal == "SHORT":
+                structural_high = float(structure["high"].max())
+                candidate_sl = structural_high + 0.25 * atr
+                risk_distance = candidate_sl - price
+                if np.isfinite(candidate_sl) and risk_distance > 0:
+                    entry = price
+                    sl = candidate_sl
+                    tp = entry - 1.5 * risk_distance
+
+    # Sem estrutura válida, não publicar um sinal confirmado com níveis inválidos.
+    if signal in ("LONG", "SHORT") and not (
+        np.isfinite(entry) and np.isfinite(sl) and np.isfinite(tp)
+    ):
+        signal = "AGUARDAR"
+        opportunity = "EM FORMAÇÃO"
+        setup_type = "ESTRUTURA DE STOP INDISPONÍVEL"
+        direction_score = max(score_long, score_short)
 
     return {
         **market,
@@ -1331,7 +1358,7 @@ def analyze_market(market):
         "ema9_distance_atr": float(ema9_distance_atr),
         "ema21_distance_atr": float(ema21_distance_atr),
         "candle_range_atr": float(candle_range_atr),
-        "risk_reward": "1:1.5" if signal in ("LONG", "SHORT") else "—",
+        "risk_reward": "1:1.5 (estrutural)" if signal in ("LONG", "SHORT") else "—",
         "rsi": rsi, "adx": adx, "rvol": rvol,
         "context_15m": "ALTA" if bull_15m else ("BAIXA" if bear_15m else "LATERAL"),
         "context_1h": "ALTA" if bull_1h else ("BAIXA" if bear_1h else "LATERAL"),
