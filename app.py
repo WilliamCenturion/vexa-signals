@@ -658,7 +658,6 @@ def paper_open_confirmed_signals(confirmed_frame):
             "direction": direction,
             "status": "OPEN",
             "candle_timestamp": int(row["candle_timestamp"]),
-            "management_candle_timestamp": int(row["candle_timestamp"]),
             "opened_at": pd.to_datetime(int(row["candle_timestamp"]), unit="ms", utc=True).isoformat(),
             "entry_price": entry,
             "stop_loss": stop,
@@ -751,20 +750,15 @@ def paper_close_open_trades():
                 continue
 
             signal_candle_ts = int(trade["candle_timestamp"])
-            managed_ts_raw = trade.get("management_candle_timestamp")
-            managed_ts = (
-                int(managed_ts_raw)
-                if managed_ts_raw is not None and pd.notna(managed_ts_raw)
-                else signal_candle_ts
-            )
-            future = candles[candles["timestamp"] > max(signal_candle_ts, managed_ts)]
+            # Reprocessa a sequência fechada desde a entrada para reconstruir
+            # o trailing stop de forma determinística, sem depender de migração SQL.
+            future = candles[candles["timestamp"] > signal_candle_ts]
             if future.empty:
                 continue
 
-            current_stop = float(trade["stop_loss"])
             target = float(trade["take_profit"])
             initial_stop = entry - original_risk if direction == "LONG" else entry + original_risk
-            last_processed_ts = managed_ts
+            current_stop = initial_stop
             exit_price = None
             exit_reason = None
 
@@ -796,13 +790,11 @@ def paper_close_open_trades():
                             exit_reason = "BE"
                         else:
                             exit_reason = "TRAILING_SL"
-                    last_processed_ts = int(candle["timestamp"])
                     break
 
                 if hit_target:
                     exit_price = target
                     exit_reason = "TP"
-                    last_processed_ts = int(candle["timestamp"])
                     break
 
                 # Atualiza a proteção somente após o fechamento do candle.
@@ -839,7 +831,6 @@ def paper_close_open_trades():
                             )
                         current_stop = min(current_stop, candidate_stop)
 
-                last_processed_ts = int(candle["timestamp"])
 
             if exit_price is not None:
                 if direction == "LONG":
@@ -859,7 +850,6 @@ def paper_close_open_trades():
                     payload={
                         "status": "CLOSED",
                         "stop_loss": current_stop,
-                        "management_candle_timestamp": last_processed_ts,
                         "exit_price": exit_price,
                         "exit_reason": exit_reason,
                         "closed_at": brasilia_now().tz_convert("UTC").isoformat(),
@@ -871,15 +861,14 @@ def paper_close_open_trades():
                 )
                 closed_count += 1
             else:
-                # Persiste o stop protegido e o cursor para não reprocessar candles antigos
-                # com um stop que só foi ativado posteriormente.
+                # Persiste o stop atual para exibição. Na próxima atualização,
+                # o algoritmo reconstrói a evolução desde o stop inicial original.
                 supabase_request(
                     "PATCH",
                     "paper_trades",
                     params={"id": f"eq.{trade['id']}", "status": "eq.OPEN"},
                     payload={
                         "stop_loss": current_stop,
-                        "management_candle_timestamp": last_processed_ts,
                     },
                     prefer="return=minimal",
                 )
