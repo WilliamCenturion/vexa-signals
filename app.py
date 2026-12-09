@@ -1475,6 +1475,29 @@ def analyze_market(market):
     elif direction_score >= 45:
         opportunity = "EM FORMAÇÃO"
 
+    # Filtro de espaço até a próxima estrutura contrária.
+    # Usa pivôs 15M confirmados (duas velas à esquerda e à direita),
+    # evitando considerar como pivô a própria vela de sinal ainda em formação.
+    recent = trigger.tail(60).reset_index(drop=True)
+    pivot_highs, pivot_lows = [], []
+    for i in range(2, len(recent) - 2):
+        left_highs = recent["high"].iloc[i - 2:i]
+        right_highs = recent["high"].iloc[i + 1:i + 3]
+        left_lows = recent["low"].iloc[i - 2:i]
+        right_lows = recent["low"].iloc[i + 1:i + 3]
+        pivot_high = float(recent["high"].iloc[i])
+        pivot_low = float(recent["low"].iloc[i])
+        if pivot_high > float(left_highs.max()) and pivot_high >= float(right_highs.max()):
+            if pivot_high > price:
+                pivot_highs.append(pivot_high)
+        if pivot_low < float(left_lows.min()) and pivot_low <= float(right_lows.min()):
+            if pivot_low < price:
+                pivot_lows.append(pivot_low)
+
+    nearest_resistance = min(pivot_highs) if pivot_highs else np.nan
+    nearest_support = max(pivot_lows) if pivot_lows else np.nan
+    room_to_obstacle_atr = np.nan
+
     # Stop estrutural no timeframe de entrada (15M):
     # usa extremos das últimas 12 velas fechadas, com buffer de 0,25 ATR.
     # O alvo mantém relação risco/retorno de 1:1,5 calculada sobre o stop real.
@@ -1487,19 +1510,41 @@ def analyze_market(market):
                 candidate_sl = structural_low - 0.25 * atr
                 risk_distance = price - candidate_sl
                 risk_atr = risk_distance / atr if atr > 0 else np.inf
-                if np.isfinite(candidate_sl) and 0.60 <= risk_atr <= 2.20:
+                target_distance = 1.5 * risk_distance
+                room_ok = (
+                    not np.isfinite(nearest_resistance)
+                    or (nearest_resistance - price) >= target_distance + 0.10 * atr
+                )
+                if np.isfinite(nearest_resistance):
+                    room_to_obstacle_atr = (nearest_resistance - price) / atr
+                if np.isfinite(candidate_sl) and 0.60 <= risk_atr <= 2.20 and room_ok:
                     entry = price
                     sl = candidate_sl
-                    tp = entry + 1.5 * risk_distance
+                    tp = entry + target_distance
+                elif np.isfinite(candidate_sl) and 0.60 <= risk_atr <= 2.20 and not room_ok:
+                    signal = "AGUARDAR"
+                    opportunity = "BLOQUEADO — ESPAÇO INSUFICIENTE"
+                    setup_type = "RESISTÊNCIA PRÓXIMA DO ALVO"
             elif signal == "SHORT":
                 structural_high = float(structure["high"].max())
                 candidate_sl = structural_high + 0.25 * atr
                 risk_distance = candidate_sl - price
                 risk_atr = risk_distance / atr if atr > 0 else np.inf
-                if np.isfinite(candidate_sl) and 0.60 <= risk_atr <= 2.20:
+                target_distance = 1.5 * risk_distance
+                room_ok = (
+                    not np.isfinite(nearest_support)
+                    or (price - nearest_support) >= target_distance + 0.10 * atr
+                )
+                if np.isfinite(nearest_support):
+                    room_to_obstacle_atr = (price - nearest_support) / atr
+                if np.isfinite(candidate_sl) and 0.60 <= risk_atr <= 2.20 and room_ok:
                     entry = price
                     sl = candidate_sl
-                    tp = entry - 1.5 * risk_distance
+                    tp = entry - target_distance
+                elif np.isfinite(candidate_sl) and 0.60 <= risk_atr <= 2.20 and not room_ok:
+                    signal = "AGUARDAR"
+                    opportunity = "BLOQUEADO — ESPAÇO INSUFICIENTE"
+                    setup_type = "SUPORTE PRÓXIMO DO ALVO"
 
     # Sem estrutura válida, não publicar um sinal confirmado com níveis inválidos.
     if signal in ("LONG", "SHORT") and not (
@@ -1525,6 +1570,7 @@ def analyze_market(market):
         "ema9_distance_atr": float(ema9_distance_atr),
         "ema21_distance_atr": float(ema21_distance_atr),
         "candle_range_atr": float(candle_range_atr),
+        "room_to_obstacle_atr": float(room_to_obstacle_atr) if np.isfinite(room_to_obstacle_atr) else np.nan,
         "risk_reward": "1:1.5 (estrutural)" if signal in ("LONG", "SHORT") else "—",
         "rsi": rsi, "adx": adx, "rvol": rvol,
         "context_15m": "ALTA" if bull_15m else ("BAIXA" if bear_15m else "LATERAL"),
