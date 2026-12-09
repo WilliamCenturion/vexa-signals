@@ -548,6 +548,14 @@ PAPER_MAX_EXPOSURE_PCT = 0.50  # exposição máxima por operação: 50% do patr
 PAPER_FEE_RATE = 0.0005  # estimativa: 0,05% por lado
 PAPER_MAX_OPEN_TRADES = 10
 
+# Laboratório independente do motor Momentum Continuation.
+MOMENTUM_TABLE = "paper_momentum_trades"
+MOMENTUM_INITIAL_CAPITAL = 30.0
+MOMENTUM_RISK_PCT = 0.02
+MOMENTUM_MIN_NOTIONAL = 8.0
+MOMENTUM_MAX_EXPOSURE_PCT = 0.50
+MOMENTUM_MAX_OPEN_TRADES = 5
+
 
 def paper_load_trades(status=None, limit=1000):
     params = {
@@ -1331,6 +1339,207 @@ def get_recent_closed_candles(exchange, symbol, timeframe, bars):
     )
 
 
+def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m):
+    """
+    Motor experimental independente:
+    rompimento de range 15m + confirmação posterior em candle fechado de 5m.
+    Não altera nem substitui o motor Pullback.
+    """
+    result = {
+        "momentum_status": "SEM SETUP",
+        "momentum_direction": "—",
+        "momentum_score": 0,
+        "momentum_reason": "Sem rompimento válido do range de 20 candles 15M.",
+        "momentum_entry": np.nan,
+        "momentum_stop_loss": np.nan,
+        "momentum_take_profit": np.nan,
+        "momentum_candle_timestamp": np.nan,
+        "momentum_breakout_level": np.nan,
+        "momentum_rvol_5m": np.nan,
+        "momentum_adx_5m": np.nan,
+        "momentum_context_1h": "LATERAL",
+    }
+    if market["exchange"] != "Hyperliquid" or len(trigger_15m) < 65:
+        result["momentum_reason"] = "Histórico insuficiente para avaliar continuação."
+        return result
+
+    macro = context_4h.iloc[-1]
+    confirm = context_1h.iloc[-1]
+    last15 = trigger_15m.iloc[-1]
+    prev15 = trigger_15m.iloc[-2]
+
+    def state(row, require_ema200=False):
+        up = bool(row["ema_9"] > row["ema_21"] and row["close"] > row["ema_50"])
+        down = bool(row["ema_9"] < row["ema_21"] and row["close"] < row["ema_50"])
+        if require_ema200:
+            up = up and bool(row["ema_50"] > row["ema_200"] and row["close"] > row["ema_200"])
+            down = down and bool(row["ema_50"] < row["ema_200"] and row["close"] < row["ema_200"])
+        return up, down
+
+    bull4, bear4 = state(macro, True)
+    bull1, bear1 = state(confirm, True)
+    bull15, bear15 = state(last15)
+    prior = trigger_15m.iloc[-21:-1]
+    if len(prior) < 20:
+        result["momentum_reason"] = "Sem 20 candles fechados anteriores para medir o range."
+        return result
+
+    range_high = float(prior["high"].max())
+    range_low = float(prior["low"].min())
+    close15 = float(last15["close"])
+    open15 = float(last15["open"])
+    atr15 = float(last15["atr"])
+    breakout_long = close15 > range_high and float(prev15["close"]) <= range_high
+    breakout_short = close15 < range_low and float(prev15["close"]) >= range_low
+
+    if not breakout_long and not breakout_short:
+        near_long = atr15 > 0 and 0 <= range_high - close15 <= 0.30 * atr15
+        near_short = atr15 > 0 and 0 <= close15 - range_low <= 0.30 * atr15
+        if (near_long and bull4) or (near_short and bear4):
+            result["momentum_status"] = "MONITORAR"
+            result["momentum_direction"] = "LONG" if near_long and bull4 else "SHORT"
+            result["momentum_reason"] = "Preço próximo do limite do range 15M; aguardando rompimento em candle fechado."
+        return result
+
+    direction = "LONG" if breakout_long else "SHORT"
+    macro_ok = bull4 if direction == "LONG" else bear4
+    one_hour_ok = bull1 if direction == "LONG" else bear1
+    trend15_ok = bull15 if direction == "LONG" else bear15
+    breakout_level = range_high if direction == "LONG" else range_low
+    result["momentum_direction"] = direction
+    result["momentum_breakout_level"] = breakout_level
+    result["momentum_context_1h"] = "ALTA" if bull1 else ("BAIXA" if bear1 else "LATERAL")
+
+    # O motor de continuação aceita 1H lateral como contexto neutro;
+    # a direção macro 4H permanece obrigatória.
+    try:
+        candles5 = add_indicators(get_recent_closed_candles(
+            market["exchange"], market["symbol"], "5m", 260
+        ))
+        breakout_close_ms = int(last15["timestamp"]) + 15 * 60 * 1000
+        after_breakout = candles5[candles5["timestamp"] >= breakout_close_ms].copy()
+    except Exception as exc:
+        result["momentum_status"] = "MONITORAR"
+        result["momentum_reason"] = f"Rompimento 15M detectado; confirmação 5M indisponível: {exc}"
+        return result
+
+    if after_breakout.empty:
+        result["momentum_status"] = "MONITORAR"
+        result["momentum_reason"] = "Rompimento 15M detectado; aguardando primeiro candle 5M fechado posterior."
+        return result
+
+    last5 = after_breakout.iloc[-1]
+    prev5 = after_breakout.iloc[-2] if len(after_breakout) > 1 else None
+    entry = float(last5["close"])
+    atr5 = float(last5["atr"])
+    adx5 = float(last5["adx"])
+    rvol5 = float(last5["rvol"]) if pd.notna(last5["rvol"]) else 0.0
+    plus5 = float(last5["plus_di"])
+    minus5 = float(last5["minus_di"])
+    ema9_5 = float(last5["ema_9"])
+    ema21_5 = float(last5["ema_21"])
+    candle_range5 = max(0.0, float(last5["high"]) - float(last5["low"]))
+    range_atr5 = candle_range5 / atr5 if atr5 > 0 else np.inf
+    ema9_dist5 = abs(entry - ema9_5) / atr5 if atr5 > 0 else np.inf
+    ema21_dist5 = abs(entry - ema21_5) / atr5 if atr5 > 0 else np.inf
+
+    if direction == "LONG":
+        five_min_confirm = bool(
+            entry > float(last5["open"])
+            and entry > breakout_level
+            and entry > ema9_5
+            and ema9_5 > ema21_5
+            and plus5 > minus5
+        )
+        recent_structure = after_breakout.tail(12)
+        stop = float(recent_structure["low"].min()) - 0.25 * atr5
+        directional_ok = plus5 > minus5
+        opposite_pivots = []
+        recent15 = trigger_15m.tail(60).reset_index(drop=True)
+        for i in range(2, len(recent15) - 2):
+            ph = float(recent15["high"].iloc[i])
+            if ph > entry and ph > float(recent15["high"].iloc[i-2:i].max()) and ph >= float(recent15["high"].iloc[i+1:i+3].max()):
+                opposite_pivots.append(ph)
+        obstacle = min(opposite_pivots) if opposite_pivots else np.nan
+    else:
+        five_min_confirm = bool(
+            entry < float(last5["open"])
+            and entry < breakout_level
+            and entry < ema9_5
+            and ema9_5 < ema21_5
+            and minus5 > plus5
+        )
+        recent_structure = after_breakout.tail(12)
+        stop = float(recent_structure["high"].max()) + 0.25 * atr5
+        directional_ok = minus5 > plus5
+        opposite_pivots = []
+        recent15 = trigger_15m.tail(60).reset_index(drop=True)
+        for i in range(2, len(recent15) - 2):
+            pl = float(recent15["low"].iloc[i])
+            if pl < entry and pl < float(recent15["low"].iloc[i-2:i].min()) and pl <= float(recent15["low"].iloc[i+1:i+3].min()):
+                opposite_pivots.append(pl)
+        obstacle = max(opposite_pivots) if opposite_pivots else np.nan
+
+    stop_distance = abs(entry - stop)
+    risk_atr5 = stop_distance / atr5 if atr5 > 0 else np.inf
+    target = entry + 1.5 * stop_distance if direction == "LONG" else entry - 1.5 * stop_distance
+    obstacle_room_ok = (
+        not np.isfinite(obstacle)
+        or ((obstacle - entry) >= 1.5 * stop_distance + 0.10 * float(last15["atr"]) if direction == "LONG"
+            else (entry - obstacle) >= 1.5 * stop_distance + 0.10 * float(last15["atr"]))
+    )
+    anti_chase_ok = bool(range_atr5 <= 1.80 and ema9_dist5 <= 1.00 and ema21_dist5 <= 1.50)
+    adx_ok = adx5 >= 16
+    volume_ok = rvol5 >= 0.75
+    score = (
+        (30 if macro_ok else 0)
+        + (15 if one_hour_ok else 0)
+        + (20 if (breakout_long or breakout_short) else 0)
+        + (20 if five_min_confirm else 0)
+        + (5 if adx_ok else 0)
+        + (5 if directional_ok else 0)
+        + (5 if volume_ok else 0)
+    )
+
+    blockers = []
+    if not macro_ok:
+        blockers.append("Tendência 4H não alinhada")
+    if not five_min_confirm:
+        blockers.append("Confirmação 5M ainda não validada")
+    if not adx_ok:
+        blockers.append("ADX 5M abaixo de 16")
+    if not directional_ok:
+        blockers.append("DI 5M contrário")
+    if not volume_ok:
+        blockers.append("RVOL 5M abaixo de 0,75x")
+    if not anti_chase_ok:
+        blockers.append("Movimento 5M esticado; evitar perseguição")
+    if not (0.40 <= risk_atr5 <= 2.50):
+        blockers.append("Stop estrutural fora da faixa de 0,40 a 2,50 ATR 5M")
+    if not obstacle_room_ok:
+        blockers.append("Espaço insuficiente até estrutura contrária")
+    if score < 75:
+        blockers.append("Score Momentum abaixo de 75")
+
+    result.update({
+        "momentum_score": int(score),
+        "momentum_entry": entry,
+        "momentum_stop_loss": stop,
+        "momentum_take_profit": target,
+        "momentum_candle_timestamp": int(last5["timestamp"]),
+        "momentum_rvol_5m": rvol5,
+        "momentum_adx_5m": adx5,
+        "momentum_reason": "; ".join(blockers) if blockers else (
+            "Rompimento 15M e continuação 5M confirmados; pronto para Paper Trading paralelo."
+        ),
+        "momentum_status": "CONFIRMADO" if not blockers else "MONITORAR",
+    })
+    if not (0 < stop_distance and np.isfinite(entry) and np.isfinite(stop) and np.isfinite(target)):
+        result["momentum_status"] = "MONITORAR"
+        result["momentum_reason"] = "Níveis de entrada/stop/alvo inválidos; simulação bloqueada."
+    return result
+
+
 def analyze_market(market):
     # Multi-timeframe: 4H (macro), 1H (confirmação), 15M (setup e gatilho).
     context_4h = add_indicators(get_recent_closed_candles(
@@ -1609,8 +1818,11 @@ def analyze_market(market):
     if not diagnostic_blockers and signal == "AGUARDAR":
         diagnostic_blockers.append("Confluência parcial: aguardar novo candle fechado de 15M")
 
+    momentum = analyze_momentum_continuation(market, context_4h, context_1h, trigger)
+
     return {
         **market,
+        **momentum,
         "diagnostic_direction": diagnostic_direction,
         "diagnostic_checks": " | ".join(
             f'{"OK" if passed else "PENDENTE"}: {name} ({requirement})'
