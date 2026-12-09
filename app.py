@@ -1717,14 +1717,14 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m, t
     bearish_candle = entry < open5
 
     # Gatilho 1 — retração curta em EMA 9/21 e retomada na direção do fluxo.
-    touched_long = (
-        float(recent5["low"].min()) <= float(recent5["ema_9"].max()) + 0.30 * atr5
-        or float(recent5["low"].min()) <= float(recent5["ema_21"].max()) + 0.20 * atr5
-    )
-    touched_short = (
-        float(recent5["high"].max()) >= float(recent5["ema_9"].min()) - 0.30 * atr5
-        or float(recent5["high"].max()) >= float(recent5["ema_21"].min()) - 0.20 * atr5
-    )
+    touched_long = bool((
+        (recent5["low"] <= recent5["ema_9"] + 0.30 * atr5)
+        | (recent5["low"] <= recent5["ema_21"] + 0.20 * atr5)
+    ).any())
+    touched_short = bool((
+        (recent5["high"] >= recent5["ema_9"] - 0.30 * atr5)
+        | (recent5["high"] >= recent5["ema_21"] - 0.20 * atr5)
+    ).any())
     pullback_long = bool(
         touched_long and entry > ema9 and bullish_candle
         and ema9 >= ema21 and (plus5 > minus5 or rsi5 >= 56)
