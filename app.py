@@ -2204,6 +2204,20 @@ try:
         for paper_message in paper_close_messages + paper_open_messages:
             st.warning(paper_message)
 
+        try:
+            momentum_closed_count, momentum_close_messages = momentum_paper_close_open_trades()
+            momentum_open_count, momentum_open_messages = momentum_paper_open_signals(df)
+            if momentum_closed_count:
+                st.caption(f"Momentum Paper: {momentum_closed_count} operação(ões) encerrada(s) neste ciclo.")
+            for momentum_message in momentum_close_messages + momentum_open_messages:
+                st.warning(momentum_message)
+        except Exception as momentum_db_error:
+            st.warning(
+                "Laboratório Momentum ainda não foi ativado no Supabase. Execute a migração "
+                "supabase/migrations/20261209_create_momentum_paper_trades.sql. "
+                f"Detalhe: {str(momentum_db_error)[:180]}"
+            )
+
     if supabase_ready:
         try:
             saved_count = save_confirmed_opportunities(confirmed)
@@ -2492,6 +2506,45 @@ try:
                                 unsafe_allow_html=True,
                             )
     
+        momentum_view = df[df["momentum_status"].isin(["CONFIRMADO", "MONITORAR"])].copy()
+        with st.expander(
+            f"⚡ VEXA MOMENTUM CONTINUATION · {len(momentum_view)} candidatos",
+            expanded=True,
+        ):
+            st.caption(
+                "Motor experimental independente: rompimento de range 15M + confirmação 5M. "
+                "Não altera os sinais nem o Paper Trading principal."
+            )
+            if momentum_view.empty:
+                st.info("Nenhum rompimento ou aproximação relevante do range 15M neste ciclo.")
+            else:
+                momentum_display = momentum_view[[
+                    "symbol", "momentum_direction", "momentum_status", "momentum_score",
+                    "momentum_context_1h", "momentum_adx_5m", "momentum_rvol_5m",
+                    "momentum_reason",
+                ]].rename(columns={
+                    "symbol": "ATIVO",
+                    "momentum_direction": "DIREÇÃO",
+                    "momentum_status": "STATUS",
+                    "momentum_score": "SCORE",
+                    "momentum_context_1h": "CONTEXTO 1H",
+                    "momentum_adx_5m": "ADX 5M",
+                    "momentum_rvol_5m": "RVOL 5M",
+                    "momentum_reason": "DIAGNÓSTICO",
+                })
+                st.dataframe(momentum_display, hide_index=True, use_container_width=True)
+                confirmed_momentum = momentum_view[momentum_view["momentum_status"] == "CONFIRMADO"]
+                if not confirmed_momentum.empty:
+                    st.caption("Níveis de referência do laboratório — não são ordens reais.")
+                    st.dataframe(confirmed_momentum[[
+                        "symbol", "momentum_direction", "momentum_entry",
+                        "momentum_stop_loss", "momentum_take_profit", "momentum_score",
+                    ]].rename(columns={
+                        "symbol": "ATIVO", "momentum_direction": "DIREÇÃO",
+                        "momentum_entry": "ENTRADA 5M", "momentum_stop_loss": "STOP",
+                        "momentum_take_profit": "ALVO 1,5R", "momentum_score": "SCORE",
+                    }), hide_index=True, use_container_width=True)
+
         # Gráficos de sinais confirmados ficam recolhidos para reduzir ruído visual.
         if not confirmed.empty:
             with st.expander(f"Gráficos dos {len(confirmed)} sinais confirmados", expanded=False):
@@ -2597,6 +2650,8 @@ try:
 
     with analytics_tab:
         render_paper_trading_dashboard()
+        st.divider()
+        render_momentum_paper_dashboard()
 
 
     if errors:
