@@ -1684,27 +1684,52 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m):
     bull4, bear4 = state(macro, True)
     bull1, bear1 = state(confirm, True)
     bull15, bear15 = state(last15)
-    prior = trigger_15m.iloc[-21:-1]
-    if len(prior) < 20:
-        result["momentum_reason"] = "Sem 20 candles fechados anteriores para medir o range."
-        return result
+    # Procura rompimentos recentes, não apenas no último candle.
+    # Janela de 14 candles (3h30) e validade de até 4 candles fechados (1h).
+    range_lookback = 14
+    breakout_window = 4
+    breakout_idx = None
+    breakout_long = False
+    breakout_short = False
+    range_high = np.nan
+    range_low = np.nan
 
-    range_high = float(prior["high"].max())
-    range_low = float(prior["low"].min())
+    first_candidate = max(range_lookback, len(trigger_15m) - breakout_window)
+    for idx in range(len(trigger_15m) - 1, first_candidate - 1, -1):
+        prior = trigger_15m.iloc[idx - range_lookback:idx]
+        candle = trigger_15m.iloc[idx]
+        previous = trigger_15m.iloc[idx - 1]
+        candidate_high = float(prior["high"].max())
+        candidate_low = float(prior["low"].min())
+        candidate_close = float(candle["close"])
+        previous_close = float(previous["close"])
+        is_long_breakout = candidate_close > candidate_high and previous_close <= candidate_high
+        is_short_breakout = candidate_close < candidate_low and previous_close >= candidate_low
+        if is_long_breakout or is_short_breakout:
+            breakout_idx = idx
+            breakout_long = is_long_breakout
+            breakout_short = is_short_breakout
+            range_high = candidate_high
+            range_low = candidate_low
+            break
+
     close15 = float(last15["close"])
     atr15 = float(last15["atr"])
-    breakout_long = close15 > range_high and float(prev15["close"]) <= range_high
-    breakout_short = close15 < range_low and float(prev15["close"]) >= range_low
-
-    if not breakout_long and not breakout_short:
-        near_long = atr15 > 0 and 0 <= range_high - close15 <= 0.30 * atr15
-        near_short = atr15 > 0 and 0 <= close15 - range_low <= 0.30 * atr15
+    if breakout_idx is None:
+        # Mantém o ativo em observação quando estiver perto de romper o range.
+        prior = trigger_15m.iloc[-range_lookback-1:-1]
+        range_high = float(prior["high"].max())
+        range_low = float(prior["low"].min())
+        near_long = atr15 > 0 and 0 <= range_high - close15 <= 0.35 * atr15
+        near_short = atr15 > 0 and 0 <= close15 - range_low <= 0.35 * atr15
         if (near_long and bull4) or (near_short and bear4):
             result["momentum_status"] = "MONITORAR"
             result["momentum_direction"] = "LONG" if near_long and bull4 else "SHORT"
-            result["momentum_reason"] = "Preço próximo do limite do range 15M; aguardando rompimento em candle fechado."
+            result["momentum_reason"] = "Preço próximo do limite do range 15M; aguardando rompimento ou retomada confirmada."
         return result
 
+    breakout_candle = trigger_15m.iloc[breakout_idx]
+    breakout_age_bars = len(trigger_15m) - 1 - breakout_idx
     direction = "LONG" if breakout_long else "SHORT"
     macro_ok = bull4 if direction == "LONG" else bear4
     one_hour_ok = bull1 if direction == "LONG" else bear1
@@ -1720,7 +1745,7 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m):
         candles5 = add_indicators(get_recent_closed_candles(
             market["exchange"], market["symbol"], "5m", 260
         ))
-        breakout_close_ms = int(last15["timestamp"]) + 15 * 60 * 1000
+        breakout_close_ms = int(breakout_candle["timestamp"]) + 15 * 60 * 1000
         after_breakout = candles5[candles5["timestamp"] >= breakout_close_ms].copy()
     except Exception as exc:
         result["momentum_status"] = "MONITORAR"
@@ -1747,11 +1772,11 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m):
     ema21_dist5 = abs(entry - ema21_5) / atr5 if atr5 > 0 else np.inf
 
     if direction == "LONG":
+        # Aceita continuação e reteste recuperado sem exigir candle verde.
         five_min_confirm = bool(
-            entry > float(last5["open"])
-            and entry > breakout_level
-            and entry > ema9_5
-            and ema9_5 > ema21_5
+            entry > breakout_level
+            and entry >= ema9_5 - 0.15 * atr5
+            and ema9_5 >= ema21_5
             and plus5 > minus5
         )
         recent_structure = candles5[candles5["timestamp"] <= int(last5["timestamp"])].tail(12)
@@ -1765,11 +1790,11 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m):
                 opposite_pivots.append(ph)
         obstacle = min(opposite_pivots) if opposite_pivots else np.nan
     else:
+        # Espelho para SHORT: reteste/rejeição sem exigir candle vermelho.
         five_min_confirm = bool(
-            entry < float(last5["open"])
-            and entry < breakout_level
-            and entry < ema9_5
-            and ema9_5 < ema21_5
+            entry < breakout_level
+            and entry <= ema9_5 + 0.15 * atr5
+            and ema9_5 <= ema21_5
             and minus5 > plus5
         )
         recent_structure = candles5[candles5["timestamp"] <= int(last5["timestamp"])].tail(12)
@@ -1791,9 +1816,9 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m):
         or ((obstacle - entry) >= 1.5 * stop_distance + 0.10 * float(last15["atr"]) if direction == "LONG"
             else (entry - obstacle) >= 1.5 * stop_distance + 0.10 * float(last15["atr"]))
     )
-    anti_chase_ok = bool(range_atr5 <= 1.80 and ema9_dist5 <= 1.00 and ema21_dist5 <= 1.50)
-    adx_ok = adx5 >= 16
-    volume_ok = rvol5 >= 0.75
+    anti_chase_ok = bool(range_atr5 <= 2.20 and ema9_dist5 <= 1.35 and ema21_dist5 <= 1.90)
+    adx_ok = adx5 >= 14
+    volume_ok = rvol5 >= 0.60
     stop_side_ok = stop < entry if direction == "LONG" else stop > entry
     target_valid = target > 0 and np.isfinite(target)
     one_hour_opposed = bear1 if direction == "LONG" else bull1
@@ -1820,17 +1845,17 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m):
     if not directional_ok:
         blockers.append("DI 5M contrário")
     if not volume_ok:
-        blockers.append("RVOL 5M abaixo de 0,75x")
+        blockers.append("RVOL 5M abaixo de 0,60x")
     if not anti_chase_ok:
         blockers.append("Movimento 5M esticado; evitar perseguição")
-    if not (0.40 <= risk_atr5 <= 2.50):
-        blockers.append("Stop estrutural fora da faixa de 0,40 a 2,50 ATR 5M")
+    if not (0.25 <= risk_atr5 <= 3.00):
+        blockers.append("Stop estrutural fora da faixa de 0,25 a 3,00 ATR 5M")
     if not obstacle_room_ok:
         blockers.append("Espaço insuficiente até estrutura contrária")
     if not stop_side_ok or not target_valid:
         blockers.append("Stop/alvo estrutural inválido para a direção")
-    if score < 75:
-        blockers.append("Score Momentum abaixo de 75")
+    if score < 68:
+        blockers.append("Score Momentum abaixo de 68")
 
     result.update({
         "momentum_score": int(score),
@@ -1841,7 +1866,7 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m):
         "momentum_rvol_5m": rvol5,
         "momentum_adx_5m": adx5,
         "momentum_reason": "; ".join(blockers) if blockers else (
-            "Rompimento 15M e continuação 5M confirmados; pronto para Paper Trading paralelo."
+            f"Rompimento 15M recente ({breakout_age_bars} candle(s) atrás) e continuação/reteste 5M confirmados; pronto para Paper Trading paralelo."
         ),
         "momentum_status": "CONFIRMADO" if not blockers else "MONITORAR",
     })
