@@ -587,6 +587,10 @@ def paper_open_confirmed_signals(confirmed_frame):
     open_count = 0
     messages = []
     open_trades = int((existing["status"] == "OPEN").sum()) if not existing.empty else 0
+    open_symbols = (
+        set(existing.loc[existing["status"] == "OPEN", "symbol"].astype(str))
+        if not existing.empty else set()
+    )
 
     # Só sinais com direção confirmada e níveis válidos.
     candidates = confirmed_frame[
@@ -594,6 +598,11 @@ def paper_open_confirmed_signals(confirmed_frame):
     ].sort_values("signal_score", ascending=False)
 
     for row in candidates.to_dict("records"):
+        symbol = str(row["symbol"])
+        if symbol in open_symbols:
+            messages.append(f"{symbol}: nova entrada bloqueada; já existe uma posição aberta neste ativo.")
+            continue
+
         if open_count + open_trades >= PAPER_MAX_OPEN_TRADES:
             messages.append(f"Limite de {PAPER_MAX_OPEN_TRADES} operações abertas atingido.")
             break
@@ -692,6 +701,7 @@ def paper_open_confirmed_signals(confirmed_frame):
                 if not already_present and check[0].get("status") == "OPEN":
                     open_count += 1
                     exposure += notional
+                    open_symbols.add(symbol)
         except Exception as exc:
             messages.append(f"{row['symbol']}: falha ao registrar simulação ({exc}).")
 
@@ -1208,13 +1218,18 @@ def analyze_market(market):
     plus_di = float(last["plus_di"])
     minus_di = float(last["minus_di"])
 
-    def trend_state(row):
+    def trend_state(row, require_ema200=False):
         bullish = bool(row["ema_9"] > row["ema_21"] and row["close"] > row["ema_50"])
         bearish = bool(row["ema_9"] < row["ema_21"] and row["close"] < row["ema_50"])
+        if require_ema200:
+            bullish = bullish and bool(row["ema_50"] > row["ema_200"] and row["close"] > row["ema_200"])
+            bearish = bearish and bool(row["ema_50"] < row["ema_200"] and row["close"] < row["ema_200"])
         return bullish, bearish
 
-    bull_4h, bear_4h = trend_state(macro)
-    bull_1h, bear_1h = trend_state(confirm)
+    # EMA 200 passa a validar a tendência macro (4H e 1H).
+    # O 15M continua responsável pelo setup e gatilho de entrada.
+    bull_4h, bear_4h = trend_state(macro, require_ema200=True)
+    bull_1h, bear_1h = trend_state(confirm, require_ema200=True)
     bull_15m, bear_15m = trend_state(last)
 
     ema9 = float(last["ema_9"])
@@ -1244,25 +1259,33 @@ def analyze_market(market):
         if candle_range > 0 else 0.5
     )
     bullish_close = (
-        price > float(last["open"]) and price > ema9 and candle_position >= 0.62
+        price > float(last["open"]) and price > ema9 and candle_position >= 0.68
     )
     bearish_close = (
-        price < float(last["open"]) and price < ema9 and candle_position <= 0.38
+        price < float(last["open"]) and price < ema9 and candle_position <= 0.32
     )
     not_chasing = (
         candle_range_atr <= 1.60
         and ema9_distance_atr <= 0.85
         and ema21_distance_atr <= 1.35
     )
-    long_trigger = bool(long_pullback_touch and bullish_close and not_chasing)
-    short_trigger = bool(short_pullback_touch and bearish_close and not_chasing)
 
-    long_momentum = 45 <= rsi <= 70
-    short_momentum = 30 <= rsi <= 55
-    trend_strength = adx >= 14
-    volume_ok = rvol >= 0.75
+    # O gatilho precisa de força e fluxo direcional, não apenas alinhamento de EMAs.
+    trend_strength = adx >= 18
     long_directional = plus_di > minus_di
     short_directional = minus_di > plus_di
+    long_momentum = 50 <= rsi <= 68
+    short_momentum = 32 <= rsi <= 50
+    volume_ok = rvol >= 0.75
+
+    long_trigger = bool(
+        long_pullback_touch and bullish_close and not_chasing
+        and trend_strength and long_directional
+    )
+    short_trigger = bool(
+        short_pullback_touch and bearish_close and not_chasing
+        and trend_strength and short_directional
+    )
 
     # Pontuação graduada: 4H=30, 1H=25, contexto 15M=15,
     # gatilho 15M=15, momentum=5, ADX=4, RVOL=3, DI=3.
@@ -1287,9 +1310,10 @@ def analyze_market(market):
         + (3 if short_directional else 0)
     )
 
-    # O gatilho 15M e o Anti-FOMO continuam obrigatórios.
-    long_confirmed = long_trigger and score_long >= 70
-    short_confirmed = short_trigger and score_short >= 70
+    # O gatilho 15M, tendência macro, força e DI precisam estar alinhados.
+    # Score mínimo de 75 reduz aprovações baseadas apenas em confluência parcial.
+    long_confirmed = long_trigger and bull_4h and bull_1h and score_long >= 75
+    short_confirmed = short_trigger and bear_4h and bear_1h and score_short >= 75
 
     signal = "AGUARDAR"
     direction_score = max(score_long, score_short)
@@ -1321,7 +1345,8 @@ def analyze_market(market):
                 structural_low = float(structure["low"].min())
                 candidate_sl = structural_low - 0.25 * atr
                 risk_distance = price - candidate_sl
-                if np.isfinite(candidate_sl) and risk_distance > 0:
+                risk_atr = risk_distance / atr if atr > 0 else np.inf
+                if np.isfinite(candidate_sl) and 0.60 <= risk_atr <= 2.20:
                     entry = price
                     sl = candidate_sl
                     tp = entry + 1.5 * risk_distance
@@ -1329,7 +1354,8 @@ def analyze_market(market):
                 structural_high = float(structure["high"].max())
                 candidate_sl = structural_high + 0.25 * atr
                 risk_distance = candidate_sl - price
-                if np.isfinite(candidate_sl) and risk_distance > 0:
+                risk_atr = risk_distance / atr if atr > 0 else np.inf
+                if np.isfinite(candidate_sl) and 0.60 <= risk_atr <= 2.20:
                     entry = price
                     sl = candidate_sl
                     tp = entry - 1.5 * risk_distance
@@ -1340,7 +1366,7 @@ def analyze_market(market):
     ):
         signal = "AGUARDAR"
         opportunity = "EM FORMAÇÃO"
-        setup_type = "ESTRUTURA DE STOP INDISPONÍVEL"
+        setup_type = "STOP FORA DA FAIXA ATR OU ESTRUTURA INDISPONÍVEL"
         direction_score = max(score_long, score_short)
 
     return {
