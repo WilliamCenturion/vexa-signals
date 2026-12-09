@@ -1654,7 +1654,7 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m):
         "momentum_status": "SEM SETUP",
         "momentum_direction": "—",
         "momentum_score": 0,
-        "momentum_reason": "Sem rompimento válido do range de 20 candles 15M.",
+        "momentum_reason": "Sem rompimento válido do range de 14 candles 15M.",
         "momentum_entry": np.nan,
         "momentum_stop_loss": np.nan,
         "momentum_take_profit": np.nan,
@@ -1671,7 +1671,6 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m):
     macro = context_4h.iloc[-1]
     confirm = context_1h.iloc[-1]
     last15 = trigger_15m.iloc[-1]
-    prev15 = trigger_15m.iloc[-2]
 
     def state(row, require_ema200=False):
         up = bool(row["ema_9"] > row["ema_21"] and row["close"] > row["ema_50"])
@@ -1841,7 +1840,7 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m):
     if not five_min_confirm:
         blockers.append("Confirmação 5M ainda não validada")
     if not adx_ok:
-        blockers.append("ADX 5M abaixo de 16")
+        blockers.append("ADX 5M abaixo de 14")
     if not directional_ok:
         blockers.append("DI 5M contrário")
     if not volume_ok:
