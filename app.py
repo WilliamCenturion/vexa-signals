@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import requests
 import streamlit as st
+from streamlit_autorefresh import st_autorefresh
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
@@ -34,6 +35,9 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+# Atualiza o scanner automaticamente para avaliar cada novo candle 5M fechado.
+st_autorefresh(interval=60_000, key="vexa_scanner_auto_refresh")
 
 st.markdown("""
 <style>
@@ -1779,7 +1783,7 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m, t
         return (
             (38 if setup == "PULLBACK EMA 9/21" else 0)
             + (40 if setup and "ROMPIMENTO" in setup else 0)
-            + (36 if setup and "RECLAIM" in setup or setup and "PERDA" in setup else 0)
+            + (36 if setup in ("RECLAIM EMA 9/21", "PERDA EMA 9/21") else 0)
             + (15 if aligned5 else 0)
             + (10 if aligned15 else 0)
             + (8 if aligned1 else 0)
@@ -2557,7 +2561,7 @@ try:
                 "e reclaim/perda de EMA. 15M/1H/4H funcionam como contexto; Pullback permanece separado."
             )
             if momentum_view.empty:
-                st.info("Nenhum rompimento ou aproximação relevante do range 15M neste ciclo.")
+                st.info("Nenhum gatilho 5M confirmado ou próximo das EMAs neste ciclo. O scanner reavalia automaticamente.")
             else:
                 momentum_display = momentum_view[[
                     "symbol", "momentum_direction", "momentum_status", "momentum_setup_type", "momentum_score",
