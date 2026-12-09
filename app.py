@@ -548,6 +548,14 @@ PAPER_MAX_EXPOSURE_PCT = 0.50  # exposição máxima por operação: 50% do patr
 PAPER_FEE_RATE = 0.0005  # estimativa: 0,05% por lado
 PAPER_MAX_OPEN_TRADES = 10
 
+# Laboratório independente do motor Momentum Continuation.
+MOMENTUM_TABLE = "paper_momentum_trades"
+MOMENTUM_INITIAL_CAPITAL = 30.0
+MOMENTUM_RISK_PCT = 0.02
+MOMENTUM_MIN_NOTIONAL = 8.0
+MOMENTUM_MAX_EXPOSURE_PCT = 0.50
+MOMENTUM_MAX_OPEN_TRADES = 5
+
 
 def paper_load_trades(status=None, limit=1000):
     params = {
@@ -712,6 +720,311 @@ def paper_open_confirmed_signals(confirmed_frame):
             messages.append(f"{row['symbol']}: falha ao registrar simulação ({exc}).")
 
     return open_count, messages
+
+
+def momentum_paper_load_trades(status=None, limit=5000):
+    params = {
+        "select": "*",
+        "order": "created_at.desc",
+        "limit": str(limit),
+        "exchange": "eq.Hyperliquid",
+    }
+    if status:
+        params["status"] = f"eq.{status}"
+    response = supabase_request("GET", MOMENTUM_TABLE, params=params)
+    return pd.DataFrame(response.json())
+
+
+def momentum_paper_equity_and_exposure():
+    trades = momentum_paper_load_trades(limit=5000)
+    if trades.empty:
+        return MOMENTUM_INITIAL_CAPITAL, 0.0, 0.0, trades
+    closed = trades[trades["status"] == "CLOSED"].copy()
+    opened = trades[trades["status"] == "OPEN"].copy()
+    realized = pd.to_numeric(closed.get("net_pnl", pd.Series(dtype=float)), errors="coerce").fillna(0).sum()
+    exposure = pd.to_numeric(opened.get("notional_usdt", pd.Series(dtype=float)), errors="coerce").fillna(0).sum()
+    return MOMENTUM_INITIAL_CAPITAL + float(realized), float(exposure), float(realized), trades
+
+
+def momentum_paper_open_signals(frame):
+    if frame.empty:
+        return 0, []
+    candidates = frame[
+        (frame["exchange"] == "Hyperliquid")
+        & (frame["momentum_status"] == "CONFIRMADO")
+        & frame["momentum_direction"].isin(["LONG", "SHORT"])
+    ].sort_values("momentum_score", ascending=False)
+    if candidates.empty:
+        return 0, []
+
+    equity, exposure, _, existing = momentum_paper_equity_and_exposure()
+    if equity <= 0:
+        return 0, ["Momentum Paper: patrimônio independente zerado ou negativo."]
+    open_count = int((existing["status"] == "OPEN").sum()) if not existing.empty else 0
+    open_symbols = set(existing.loc[existing["status"] == "OPEN", "symbol"].astype(str)) if not existing.empty else set()
+    opened_now, messages = 0, []
+
+    for row in candidates.to_dict("records"):
+        symbol = str(row["symbol"])
+        if symbol in open_symbols:
+            continue
+        if open_count + opened_now >= MOMENTUM_MAX_OPEN_TRADES:
+            messages.append(f"Momentum: limite de {MOMENTUM_MAX_OPEN_TRADES} posições abertas atingido.")
+            break
+
+        entry = float(row["momentum_entry"])
+        stop = float(row["momentum_stop_loss"])
+        target = float(row["momentum_take_profit"])
+        direction = str(row["momentum_direction"])
+        candle_ts = int(row["momentum_candle_timestamp"])
+        distance = abs(entry - stop)
+        valid = all(np.isfinite(v) and v > 0 for v in (entry, stop, target, distance))
+        valid = valid and ((direction == "LONG" and stop < entry < target) or
+                           (direction == "SHORT" and target < entry < stop))
+        if not valid:
+            messages.append(f"{symbol}: níveis Momentum inválidos; entrada ignorada.")
+            continue
+
+        risk_budget = equity * MOMENTUM_RISK_PCT
+        available_notional = max(0.0, equity - exposure)
+        quantity = min(
+            risk_budget / distance,
+            available_notional / entry,
+            (equity * MOMENTUM_MAX_EXPOSURE_PCT) / entry,
+        )
+        notional = quantity * entry
+        actual_risk = quantity * distance
+        if not np.isfinite(quantity) or quantity <= 0 or notional < MOMENTUM_MIN_NOTIONAL:
+            messages.append(f"{symbol}: exposição Momentum abaixo do mínimo de {MOMENTUM_MIN_NOTIONAL:.2f} USDT.")
+            continue
+
+        payload = {
+            "exchange": row["exchange"],
+            "symbol": symbol,
+            "timeframe": "5m",
+            "direction": direction,
+            "status": "OPEN",
+            "candle_timestamp": candle_ts,
+            "opened_at": pd.to_datetime(candle_ts + 5 * 60 * 1000, unit="ms", utc=True).isoformat(),
+            "entry_price": entry,
+            "stop_loss": stop,
+            "take_profit": target,
+            "quantity": quantity,
+            "notional_usdt": notional,
+            "risk_amount": actual_risk,
+            "risk_pct": (actual_risk / equity) * 100,
+            "signal_score": int(row["momentum_score"]),
+            "initial_capital": MOMENTUM_INITIAL_CAPITAL,
+        }
+        try:
+            supabase_request(
+                "POST", MOMENTUM_TABLE,
+                params={"on_conflict": "exchange,symbol,timeframe,direction,candle_timestamp"},
+                payload=payload,
+                prefer="resolution=ignore-duplicates,return=representation",
+            )
+            check = supabase_request(
+                "GET", MOMENTUM_TABLE,
+                params={
+                    "select": "id,status",
+                    "exchange": "eq.Hyperliquid",
+                    "symbol": f"eq.{symbol}",
+                    "timeframe": "eq.5m",
+                    "direction": f"eq.{direction}",
+                    "candle_timestamp": f"eq.{candle_ts}",
+                    "limit": "1",
+                },
+            ).json()
+            if check and check[0].get("status") == "OPEN":
+                opened_now += 1
+                exposure += notional
+                open_symbols.add(symbol)
+        except Exception as exc:
+            messages.append(f"{symbol}: falha ao abrir Momentum Paper ({exc}).")
+    return opened_now, messages
+
+
+def momentum_get_management_candles(exchange, symbol, entry_candle_timestamp):
+    if exchange != "Hyperliquid":
+        raise ValueError("Exchange não suportada no Momentum Paper.")
+    interval_ms = 5 * 60 * 1000
+    now_ms = int(time.time() * 1000)
+    start_ms = int(entry_candle_timestamp) + interval_ms
+    if start_ms >= now_ms:
+        return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume"])
+    response = requests.post(
+        BASE_HL,
+        json={"type": "candleSnapshot", "req": {
+            "coin": symbol, "interval": "5m", "startTime": start_ms, "endTime": now_ms,
+        }},
+        headers=HEADERS, timeout=20,
+    )
+    response.raise_for_status()
+    candles = pd.DataFrame([{
+        "timestamp": int(item["t"]), "open": float(item["o"]),
+        "high": float(item["h"]), "low": float(item["l"]),
+        "close": float(item["c"]), "volume": float(item["v"]),
+    } for item in response.json()])
+    if candles.empty:
+        return candles
+    candles = candles.drop_duplicates("timestamp").sort_values("timestamp").reset_index(drop=True)
+    current_open = (now_ms // interval_ms) * interval_ms
+    return candles[candles["timestamp"] < current_open].copy()
+
+
+def momentum_paper_close_open_trades():
+    try:
+        opened = momentum_paper_load_trades(status="OPEN", limit=500)
+    except Exception as exc:
+        return 0, [f"Momentum Paper indisponível: {exc}"]
+    if opened.empty:
+        return 0, []
+
+    closed_count, messages = 0, []
+    for trade in opened.to_dict("records"):
+        try:
+            candles = momentum_get_management_candles(
+                trade["exchange"], trade["symbol"], int(trade["candle_timestamp"])
+            )
+            entry = float(trade["entry_price"])
+            qty = float(trade["quantity"])
+            original_risk = float(trade.get("risk_amount") or 0) / qty if qty > 0 else 0.0
+            direction = str(trade["direction"]).upper()
+            if original_risk <= 0 or direction not in ("LONG", "SHORT"):
+                messages.append(f'{trade.get("symbol", "Ativo")}: risco/direção inválidos no Momentum Paper.')
+                continue
+            future = candles[candles["timestamp"] > int(trade["candle_timestamp"])]
+            if future.empty:
+                continue
+
+            target = float(trade["take_profit"])
+            initial_stop = entry - original_risk if direction == "LONG" else entry + original_risk
+            current_stop = initial_stop
+            exit_price, exit_reason = None, None
+
+            for candle in future.to_dict("records"):
+                high, low = float(candle["high"]), float(candle["low"])
+                hit_stop = low <= current_stop if direction == "LONG" else high >= current_stop
+                hit_target = high >= target if direction == "LONG" else low <= target
+                if hit_stop:
+                    exit_price = current_stop
+                    if abs(current_stop - initial_stop) <= original_risk * 0.05:
+                        exit_reason = "SL"
+                    elif abs(current_stop - entry) <= original_risk * 0.05:
+                        exit_reason = "BE"
+                    else:
+                        exit_reason = "TRAILING_SL"
+                    break
+                if hit_target:
+                    exit_price, exit_reason = target, "TP"
+                    break
+
+                favorable_r = (high - entry) / original_risk if direction == "LONG" else (entry - low) / original_risk
+                locked_r = 0.5 if favorable_r >= 1.25 else (0.0 if favorable_r >= 1.0 else None)
+                if locked_r is not None:
+                    if direction == "LONG":
+                        candidate = entry + locked_r * original_risk
+                        if locked_r == 0.0:
+                            candidate = max(candidate, entry * (1 + PAPER_FEE_RATE) / (1 - PAPER_FEE_RATE))
+                        current_stop = max(current_stop, candidate)
+                    else:
+                        candidate = entry - locked_r * original_risk
+                        if locked_r == 0.0:
+                            candidate = min(candidate, entry * (1 - PAPER_FEE_RATE) / (1 + PAPER_FEE_RATE))
+                        current_stop = min(current_stop, candidate)
+
+            if exit_price is not None:
+                gross = (exit_price - entry) * qty if direction == "LONG" else (entry - exit_price) * qty
+                fees = float(trade["notional_usdt"]) * PAPER_FEE_RATE + exit_price * qty * PAPER_FEE_RATE
+                net = gross - fees
+                supabase_request(
+                    "PATCH", MOMENTUM_TABLE,
+                    params={"id": f'eq.{trade["id"]}', "status": "eq.OPEN"},
+                    payload={
+                        "status": "CLOSED", "stop_loss": current_stop,
+                        "exit_price": exit_price, "exit_reason": exit_reason,
+                        "closed_at": brasilia_now().tz_convert("UTC").isoformat(),
+                        "gross_pnl": gross, "fees_usdt": fees, "net_pnl": net,
+                    },
+                    prefer="return=minimal",
+                )
+                closed_count += 1
+            else:
+                supabase_request(
+                    "PATCH", MOMENTUM_TABLE,
+                    params={"id": f'eq.{trade["id"]}', "status": "eq.OPEN"},
+                    payload={"stop_loss": current_stop},
+                    prefer="return=minimal",
+                )
+        except Exception as exc:
+            messages.append(f'{trade.get("symbol", "Ativo")}: erro no gerenciamento Momentum ({exc}).')
+    return closed_count, messages
+
+
+def render_momentum_paper_dashboard():
+    st.markdown("### VEXA MOMENTUM CONTINUATION · PAPER PARALELO")
+    st.caption("Conta experimental independente do motor Pullback. Capital virtual próprio; sem execução de ordens.")
+    if not all(get_supabase_config()):
+        st.info("Configure SUPABASE_URL e SUPABASE_SECRET_KEY para ativar o laboratório Momentum.")
+        return
+    try:
+        equity, exposure, realized, trades = momentum_paper_equity_and_exposure()
+    except Exception as exc:
+        st.warning(
+            "Tabela do laboratório Momentum ainda não encontrada. Execute a migração "
+            "`supabase/migrations/20261209_create_momentum_paper_trades.sql` no SQL Editor do Supabase. "
+            f"Detalhe: {str(exc)[:180]}"
+        )
+        return
+
+    opened = trades[trades["status"] == "OPEN"].copy() if not trades.empty else trades
+    closed = trades[trades["status"] == "CLOSED"].copy() if not trades.empty else trades
+    pnl_values = pd.to_numeric(closed.get("net_pnl", pd.Series(dtype=float)), errors="coerce").fillna(0)
+    wins = int((pnl_values > 0).sum())
+    losses = int((pnl_values <= 0).sum())
+    win_rate = wins / len(closed) * 100 if len(closed) else 0.0
+    gross_wins = float(pnl_values[pnl_values > 0].sum())
+    gross_losses = abs(float(pnl_values[pnl_values < 0].sum()))
+    factor = gross_wins / gross_losses if gross_losses else (float("inf") if gross_wins else 0.0)
+    expectancy = realized / len(closed) if len(closed) else 0.0
+    kpis = st.columns(5)
+    values = [
+        ("PATRIMÔNIO", f"{equity:.2f} USDT"),
+        ("P&L LÍQUIDO", f"{realized:+.3f} USDT"),
+        ("WIN RATE", f"{win_rate:.1f}%" if len(closed) else "—"),
+        ("ABERTAS", str(len(opened))),
+        ("PROFIT FACTOR", f"{factor:.2f}" if np.isfinite(factor) else "∞"),
+    ]
+    for col, (label, value) in zip(kpis, values):
+        col.metric(label, value)
+    st.caption(
+        f"Capital independente: {MOMENTUM_INITIAL_CAPITAL:.2f} USDT · "
+        f"Risco: {MOMENTUM_RISK_PCT*100:.1f}% por operação · "
+        f"Exposição aberta: {exposure:.2f} USDT · "
+        f"Encerradas: {len(closed)} · Expectância: {expectancy:+.3f} USDT"
+    )
+    if not opened.empty:
+        st.markdown("**Operações abertas**")
+        st.dataframe(opened[[
+            "symbol", "direction", "entry_price", "stop_loss", "take_profit",
+            "notional_usdt", "signal_score", "opened_at",
+        ]].rename(columns={
+            "symbol": "ATIVO", "direction": "DIREÇÃO", "entry_price": "ENTRADA",
+            "stop_loss": "STOP", "take_profit": "ALVO", "notional_usdt": "EXPOSIÇÃO",
+            "signal_score": "SCORE", "opened_at": "ABERTURA",
+        }), hide_index=True, use_container_width=True)
+    if not closed.empty:
+        with st.expander(f"Histórico Momentum encerrado · {len(closed)} registros", expanded=False):
+            st.dataframe(closed[[
+                "symbol", "direction", "entry_price", "exit_price", "exit_reason",
+                "gross_pnl", "fees_usdt", "net_pnl", "signal_score", "closed_at",
+            ]].rename(columns={
+                "symbol": "ATIVO", "direction": "DIREÇÃO", "entry_price": "ENTRADA",
+                "exit_price": "SAÍDA", "exit_reason": "MOTIVO", "gross_pnl": "P&L BRUTO",
+                "fees_usdt": "TAXAS", "net_pnl": "P&L LÍQ.", "signal_score": "SCORE",
+                "closed_at": "FECHAMENTO",
+            }), hide_index=True, use_container_width=True)
+    st.caption("Amostra experimental: não comparar com o motor Pullback até haver volume suficiente de operações encerradas.")
 
 
 def get_paper_management_candles(exchange, symbol, signal_candle_timestamp):
@@ -1331,6 +1644,213 @@ def get_recent_closed_candles(exchange, symbol, timeframe, bars):
     )
 
 
+def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m):
+    """
+    Motor experimental independente:
+    rompimento de range 15m + confirmação posterior em candle fechado de 5m.
+    Não altera nem substitui o motor Pullback.
+    """
+    result = {
+        "momentum_status": "SEM SETUP",
+        "momentum_direction": "—",
+        "momentum_score": 0,
+        "momentum_reason": "Sem rompimento válido do range de 20 candles 15M.",
+        "momentum_entry": np.nan,
+        "momentum_stop_loss": np.nan,
+        "momentum_take_profit": np.nan,
+        "momentum_candle_timestamp": np.nan,
+        "momentum_breakout_level": np.nan,
+        "momentum_rvol_5m": np.nan,
+        "momentum_adx_5m": np.nan,
+        "momentum_context_1h": "LATERAL",
+    }
+    if market["exchange"] != "Hyperliquid" or len(trigger_15m) < 65:
+        result["momentum_reason"] = "Histórico insuficiente para avaliar continuação."
+        return result
+
+    macro = context_4h.iloc[-1]
+    confirm = context_1h.iloc[-1]
+    last15 = trigger_15m.iloc[-1]
+    prev15 = trigger_15m.iloc[-2]
+
+    def state(row, require_ema200=False):
+        up = bool(row["ema_9"] > row["ema_21"] and row["close"] > row["ema_50"])
+        down = bool(row["ema_9"] < row["ema_21"] and row["close"] < row["ema_50"])
+        if require_ema200:
+            up = up and bool(row["ema_50"] > row["ema_200"] and row["close"] > row["ema_200"])
+            down = down and bool(row["ema_50"] < row["ema_200"] and row["close"] < row["ema_200"])
+        return up, down
+
+    bull4, bear4 = state(macro, True)
+    bull1, bear1 = state(confirm, True)
+    bull15, bear15 = state(last15)
+    prior = trigger_15m.iloc[-21:-1]
+    if len(prior) < 20:
+        result["momentum_reason"] = "Sem 20 candles fechados anteriores para medir o range."
+        return result
+
+    range_high = float(prior["high"].max())
+    range_low = float(prior["low"].min())
+    close15 = float(last15["close"])
+    atr15 = float(last15["atr"])
+    breakout_long = close15 > range_high and float(prev15["close"]) <= range_high
+    breakout_short = close15 < range_low and float(prev15["close"]) >= range_low
+
+    if not breakout_long and not breakout_short:
+        near_long = atr15 > 0 and 0 <= range_high - close15 <= 0.30 * atr15
+        near_short = atr15 > 0 and 0 <= close15 - range_low <= 0.30 * atr15
+        if (near_long and bull4) or (near_short and bear4):
+            result["momentum_status"] = "MONITORAR"
+            result["momentum_direction"] = "LONG" if near_long and bull4 else "SHORT"
+            result["momentum_reason"] = "Preço próximo do limite do range 15M; aguardando rompimento em candle fechado."
+        return result
+
+    direction = "LONG" if breakout_long else "SHORT"
+    macro_ok = bull4 if direction == "LONG" else bear4
+    one_hour_ok = bull1 if direction == "LONG" else bear1
+    trend15_ok = bull15 if direction == "LONG" else bear15
+    breakout_level = range_high if direction == "LONG" else range_low
+    result["momentum_direction"] = direction
+    result["momentum_breakout_level"] = breakout_level
+    result["momentum_context_1h"] = "ALTA" if bull1 else ("BAIXA" if bear1 else "LATERAL")
+
+    # O motor de continuação aceita 1H lateral como contexto neutro;
+    # a direção macro 4H permanece obrigatória.
+    try:
+        candles5 = add_indicators(get_recent_closed_candles(
+            market["exchange"], market["symbol"], "5m", 260
+        ))
+        breakout_close_ms = int(last15["timestamp"]) + 15 * 60 * 1000
+        after_breakout = candles5[candles5["timestamp"] >= breakout_close_ms].copy()
+    except Exception as exc:
+        result["momentum_status"] = "MONITORAR"
+        result["momentum_reason"] = f"Rompimento 15M detectado; confirmação 5M indisponível: {exc}"
+        return result
+
+    if after_breakout.empty:
+        result["momentum_status"] = "MONITORAR"
+        result["momentum_reason"] = "Rompimento 15M detectado; aguardando primeiro candle 5M fechado posterior."
+        return result
+
+    last5 = after_breakout.iloc[-1]
+    entry = float(last5["close"])
+    atr5 = float(last5["atr"])
+    adx5 = float(last5["adx"])
+    rvol5 = float(last5["rvol"]) if pd.notna(last5["rvol"]) else 0.0
+    plus5 = float(last5["plus_di"])
+    minus5 = float(last5["minus_di"])
+    ema9_5 = float(last5["ema_9"])
+    ema21_5 = float(last5["ema_21"])
+    candle_range5 = max(0.0, float(last5["high"]) - float(last5["low"]))
+    range_atr5 = candle_range5 / atr5 if atr5 > 0 else np.inf
+    ema9_dist5 = abs(entry - ema9_5) / atr5 if atr5 > 0 else np.inf
+    ema21_dist5 = abs(entry - ema21_5) / atr5 if atr5 > 0 else np.inf
+
+    if direction == "LONG":
+        five_min_confirm = bool(
+            entry > float(last5["open"])
+            and entry > breakout_level
+            and entry > ema9_5
+            and ema9_5 > ema21_5
+            and plus5 > minus5
+        )
+        recent_structure = candles5[candles5["timestamp"] <= int(last5["timestamp"])].tail(12)
+        stop = float(recent_structure["low"].min()) - 0.25 * atr5
+        directional_ok = plus5 > minus5
+        opposite_pivots = []
+        recent15 = trigger_15m.tail(60).reset_index(drop=True)
+        for i in range(2, len(recent15) - 2):
+            ph = float(recent15["high"].iloc[i])
+            if ph > entry and ph > float(recent15["high"].iloc[i-2:i].max()) and ph >= float(recent15["high"].iloc[i+1:i+3].max()):
+                opposite_pivots.append(ph)
+        obstacle = min(opposite_pivots) if opposite_pivots else np.nan
+    else:
+        five_min_confirm = bool(
+            entry < float(last5["open"])
+            and entry < breakout_level
+            and entry < ema9_5
+            and ema9_5 < ema21_5
+            and minus5 > plus5
+        )
+        recent_structure = candles5[candles5["timestamp"] <= int(last5["timestamp"])].tail(12)
+        stop = float(recent_structure["high"].max()) + 0.25 * atr5
+        directional_ok = minus5 > plus5
+        opposite_pivots = []
+        recent15 = trigger_15m.tail(60).reset_index(drop=True)
+        for i in range(2, len(recent15) - 2):
+            pl = float(recent15["low"].iloc[i])
+            if pl < entry and pl < float(recent15["low"].iloc[i-2:i].min()) and pl <= float(recent15["low"].iloc[i+1:i+3].min()):
+                opposite_pivots.append(pl)
+        obstacle = max(opposite_pivots) if opposite_pivots else np.nan
+
+    stop_distance = abs(entry - stop)
+    risk_atr5 = stop_distance / atr5 if atr5 > 0 else np.inf
+    target = entry + 1.5 * stop_distance if direction == "LONG" else entry - 1.5 * stop_distance
+    obstacle_room_ok = (
+        not np.isfinite(obstacle)
+        or ((obstacle - entry) >= 1.5 * stop_distance + 0.10 * float(last15["atr"]) if direction == "LONG"
+            else (entry - obstacle) >= 1.5 * stop_distance + 0.10 * float(last15["atr"]))
+    )
+    anti_chase_ok = bool(range_atr5 <= 1.80 and ema9_dist5 <= 1.00 and ema21_dist5 <= 1.50)
+    adx_ok = adx5 >= 16
+    volume_ok = rvol5 >= 0.75
+    stop_side_ok = stop < entry if direction == "LONG" else stop > entry
+    target_valid = target > 0 and np.isfinite(target)
+    one_hour_opposed = bear1 if direction == "LONG" else bull1
+    score = (
+        (30 if macro_ok else 0)
+        + (10 if one_hour_ok else 0)
+        + (10 if trend15_ok else 0)
+        + (20 if (breakout_long or breakout_short) else 0)
+        + (20 if five_min_confirm else 0)
+        + (5 if adx_ok else 0)
+        + (3 if directional_ok else 0)
+        + (2 if volume_ok else 0)
+    )
+
+    blockers = []
+    if not macro_ok:
+        blockers.append("Tendência 4H não alinhada")
+    if one_hour_opposed:
+        blockers.append("Tendência 1H contrária; não operar contra a confirmação horária")
+    if not five_min_confirm:
+        blockers.append("Confirmação 5M ainda não validada")
+    if not adx_ok:
+        blockers.append("ADX 5M abaixo de 16")
+    if not directional_ok:
+        blockers.append("DI 5M contrário")
+    if not volume_ok:
+        blockers.append("RVOL 5M abaixo de 0,75x")
+    if not anti_chase_ok:
+        blockers.append("Movimento 5M esticado; evitar perseguição")
+    if not (0.40 <= risk_atr5 <= 2.50):
+        blockers.append("Stop estrutural fora da faixa de 0,40 a 2,50 ATR 5M")
+    if not obstacle_room_ok:
+        blockers.append("Espaço insuficiente até estrutura contrária")
+    if not stop_side_ok or not target_valid:
+        blockers.append("Stop/alvo estrutural inválido para a direção")
+    if score < 75:
+        blockers.append("Score Momentum abaixo de 75")
+
+    result.update({
+        "momentum_score": int(score),
+        "momentum_entry": entry,
+        "momentum_stop_loss": stop,
+        "momentum_take_profit": target,
+        "momentum_candle_timestamp": int(last5["timestamp"]),
+        "momentum_rvol_5m": rvol5,
+        "momentum_adx_5m": adx5,
+        "momentum_reason": "; ".join(blockers) if blockers else (
+            "Rompimento 15M e continuação 5M confirmados; pronto para Paper Trading paralelo."
+        ),
+        "momentum_status": "CONFIRMADO" if not blockers else "MONITORAR",
+    })
+    if not (0 < stop_distance and np.isfinite(entry) and np.isfinite(stop) and np.isfinite(target) and stop_side_ok and target_valid):
+        result["momentum_status"] = "MONITORAR"
+        result["momentum_reason"] = "Níveis de entrada/stop/alvo inválidos; simulação bloqueada."
+    return result
+
+
 def analyze_market(market):
     # Multi-timeframe: 4H (macro), 1H (confirmação), 15M (setup e gatilho).
     context_4h = add_indicators(get_recent_closed_candles(
@@ -1609,8 +2129,27 @@ def analyze_market(market):
     if not diagnostic_blockers and signal == "AGUARDAR":
         diagnostic_blockers.append("Confluência parcial: aguardar novo candle fechado de 15M")
 
+    try:
+        momentum = analyze_momentum_continuation(market, context_4h, context_1h, trigger)
+    except Exception as momentum_error:
+        momentum = {
+            "momentum_status": "INDISPONÍVEL",
+            "momentum_direction": "—",
+            "momentum_score": 0,
+            "momentum_reason": f"Falha isolada no motor Momentum: {str(momentum_error)[:180]}",
+            "momentum_entry": np.nan,
+            "momentum_stop_loss": np.nan,
+            "momentum_take_profit": np.nan,
+            "momentum_candle_timestamp": np.nan,
+            "momentum_breakout_level": np.nan,
+            "momentum_rvol_5m": np.nan,
+            "momentum_adx_5m": np.nan,
+            "momentum_context_1h": "LATERAL",
+        }
+
     return {
         **market,
+        **momentum,
         "diagnostic_direction": diagnostic_direction,
         "diagnostic_checks": " | ".join(
             f'{"OK" if passed else "PENDENTE"}: {name} ({requirement})'
@@ -1689,6 +2228,22 @@ try:
             st.caption(f"Paper Trading: {paper_closed_count} operação(ões) encerrada(s) neste ciclo.")
         for paper_message in paper_close_messages + paper_open_messages:
             st.warning(paper_message)
+
+        try:
+            momentum_closed_count, momentum_close_messages = momentum_paper_close_open_trades()
+            momentum_open_count, momentum_open_messages = momentum_paper_open_signals(df)
+            if momentum_closed_count:
+                st.caption(f"Momentum Paper: {momentum_closed_count} operação(ões) encerrada(s) neste ciclo.")
+            for momentum_message in momentum_close_messages + momentum_open_messages:
+                st.warning(momentum_message)
+        except Exception as momentum_db_error:
+            st.warning(
+                "Laboratório Momentum ainda não foi ativado no Supabase. Execute a migração "
+                "supabase/migrations/20261209_create_momentum_paper_trades.sql. "
+                f"Detalhe: {str(momentum_db_error)[:180]}"
+            )
+
+
 
     if supabase_ready:
         try:
@@ -1978,6 +2533,45 @@ try:
                                 unsafe_allow_html=True,
                             )
     
+        momentum_view = df[df["momentum_status"].isin(["CONFIRMADO", "MONITORAR"])].copy()
+        with st.expander(
+            f"⚡ VEXA MOMENTUM CONTINUATION · {len(momentum_view)} candidatos",
+            expanded=True,
+        ):
+            st.caption(
+                "Motor experimental independente: rompimento de range 15M + confirmação 5M. "
+                "Não altera os sinais nem o Paper Trading principal."
+            )
+            if momentum_view.empty:
+                st.info("Nenhum rompimento ou aproximação relevante do range 15M neste ciclo.")
+            else:
+                momentum_display = momentum_view[[
+                    "symbol", "momentum_direction", "momentum_status", "momentum_score",
+                    "momentum_context_1h", "momentum_adx_5m", "momentum_rvol_5m",
+                    "momentum_reason",
+                ]].rename(columns={
+                    "symbol": "ATIVO",
+                    "momentum_direction": "DIREÇÃO",
+                    "momentum_status": "STATUS",
+                    "momentum_score": "SCORE",
+                    "momentum_context_1h": "CONTEXTO 1H",
+                    "momentum_adx_5m": "ADX 5M",
+                    "momentum_rvol_5m": "RVOL 5M",
+                    "momentum_reason": "DIAGNÓSTICO",
+                })
+                st.dataframe(momentum_display, hide_index=True, use_container_width=True)
+                confirmed_momentum = momentum_view[momentum_view["momentum_status"] == "CONFIRMADO"]
+                if not confirmed_momentum.empty:
+                    st.caption("Níveis de referência do laboratório — não são ordens reais.")
+                    st.dataframe(confirmed_momentum[[
+                        "symbol", "momentum_direction", "momentum_entry",
+                        "momentum_stop_loss", "momentum_take_profit", "momentum_score",
+                    ]].rename(columns={
+                        "symbol": "ATIVO", "momentum_direction": "DIREÇÃO",
+                        "momentum_entry": "ENTRADA 5M", "momentum_stop_loss": "STOP",
+                        "momentum_take_profit": "ALVO 1,5R", "momentum_score": "SCORE",
+                    }), hide_index=True, use_container_width=True)
+
         # Gráficos de sinais confirmados ficam recolhidos para reduzir ruído visual.
         if not confirmed.empty:
             with st.expander(f"Gráficos dos {len(confirmed)} sinais confirmados", expanded=False):
@@ -2083,6 +2677,8 @@ try:
 
     with analytics_tab:
         render_paper_trading_dashboard()
+        st.divider()
+        render_momentum_paper_dashboard()
 
 
     if errors:
