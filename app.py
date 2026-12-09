@@ -805,7 +805,7 @@ def momentum_paper_open_signals(frame):
             "direction": direction,
             "status": "OPEN",
             "candle_timestamp": candle_ts,
-            "opened_at": pd.to_datetime(candle_ts, unit="ms", utc=True).isoformat(),
+            "opened_at": pd.to_datetime(candle_ts + 5 * 60 * 1000, unit="ms", utc=True).isoformat(),
             "entry_price": entry,
             "stop_loss": stop,
             "take_profit": target,
