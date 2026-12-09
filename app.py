@@ -964,6 +964,9 @@ def momentum_paper_close_open_trades():
 def render_momentum_paper_dashboard():
     st.markdown("### VEXA MOMENTUM CONTINUATION · PAPER PARALELO")
     st.caption("Conta experimental independente do motor Pullback. Capital virtual próprio; sem execução de ordens.")
+    if not all(get_supabase_config()):
+        st.info("Configure SUPABASE_URL e SUPABASE_SECRET_KEY para ativar o laboratório Momentum.")
+        return
     try:
         equity, exposure, realized, trades = momentum_paper_equity_and_exposure()
     except Exception as exc:
@@ -2238,19 +2241,7 @@ try:
                 f"Detalhe: {str(momentum_db_error)[:180]}"
             )
 
-        try:
-            momentum_closed_count, momentum_close_messages = momentum_paper_close_open_trades()
-            momentum_open_count, momentum_open_messages = momentum_paper_open_signals(df)
-            if momentum_closed_count:
-                st.caption(f"Momentum Paper: {momentum_closed_count} operação(ões) encerrada(s) neste ciclo.")
-            for momentum_message in momentum_close_messages + momentum_open_messages:
-                st.warning(momentum_message)
-        except Exception as momentum_db_error:
-            st.warning(
-                "Laboratório Momentum ainda não foi ativado no Supabase. Execute a migração "
-                "supabase/migrations/20261209_create_momentum_paper_trades.sql. "
-                f"Detalhe: {str(momentum_db_error)[:180]}"
-            )
+
 
     if supabase_ready:
         try:
@@ -2723,8 +2714,6 @@ try:
 
     with analytics_tab:
         render_paper_trading_dashboard()
-        st.divider()
-        render_momentum_paper_dashboard()
         st.divider()
         render_momentum_paper_dashboard()
 
