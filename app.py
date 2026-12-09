@@ -717,8 +717,9 @@ def paper_open_confirmed_signals(confirmed_frame):
 def paper_close_open_trades():
     """
     Gerencia posições simuladas em candles fechados de 15m.
-    Proteção progressiva: +1R move para break-even líquido; +1.5R protege +0.5R;
-    +2R protege +1R. O stop só avança, nunca recua.
+    Proteção progressiva compatível com alvo fixo de 1.5R:
+    +1R move para break-even líquido; +1.25R protege +0.5R.
+    O stop só avança, nunca recua.
     """
     try:
         opened = paper_load_trades(status="OPEN", limit=500)
@@ -805,9 +806,7 @@ def paper_close_open_trades():
                     else (entry - low) / original_risk
                 )
                 locked_r = None
-                if favorable_r >= 2.0:
-                    locked_r = 1.0
-                elif favorable_r >= 1.5:
+                if favorable_r >= 1.25:
                     locked_r = 0.5
                 elif favorable_r >= 1.0:
                     locked_r = 0.0
