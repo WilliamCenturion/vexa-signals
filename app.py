@@ -1497,6 +1497,8 @@ def analyze_market(market):
     nearest_resistance = min(pivot_highs) if pivot_highs else np.nan
     nearest_support = max(pivot_lows) if pivot_lows else np.nan
     room_to_obstacle_atr = np.nan
+    structure_room_ok = None
+    stop_distance_ok = None
 
     # Stop estrutural no timeframe de entrada (15M):
     # usa extremos das últimas 12 velas fechadas, com buffer de 0,25 ATR.
@@ -1510,6 +1512,7 @@ def analyze_market(market):
                 candidate_sl = structural_low - 0.25 * atr
                 risk_distance = price - candidate_sl
                 risk_atr = risk_distance / atr if atr > 0 else np.inf
+                stop_distance_ok = bool(np.isfinite(candidate_sl) and 0.60 <= risk_atr <= 2.20)
                 target_distance = 1.5 * risk_distance
                 room_ok = (
                     not np.isfinite(nearest_resistance)
@@ -1517,11 +1520,12 @@ def analyze_market(market):
                 )
                 if np.isfinite(nearest_resistance):
                     room_to_obstacle_atr = (nearest_resistance - price) / atr
-                if np.isfinite(candidate_sl) and 0.60 <= risk_atr <= 2.20 and room_ok:
+                structure_room_ok = bool(room_ok)
+                if stop_distance_ok and room_ok:
                     entry = price
                     sl = candidate_sl
                     tp = entry + target_distance
-                elif np.isfinite(candidate_sl) and 0.60 <= risk_atr <= 2.20 and not room_ok:
+                elif stop_distance_ok and not room_ok:
                     signal = "AGUARDAR"
                     opportunity = "BLOQUEADO — ESPAÇO INSUFICIENTE"
                     setup_type = "RESISTÊNCIA PRÓXIMA DO ALVO"
@@ -1530,6 +1534,7 @@ def analyze_market(market):
                 candidate_sl = structural_high + 0.25 * atr
                 risk_distance = candidate_sl - price
                 risk_atr = risk_distance / atr if atr > 0 else np.inf
+                stop_distance_ok = bool(np.isfinite(candidate_sl) and 0.60 <= risk_atr <= 2.20)
                 target_distance = 1.5 * risk_distance
                 room_ok = (
                     not np.isfinite(nearest_support)
@@ -1537,11 +1542,12 @@ def analyze_market(market):
                 )
                 if np.isfinite(nearest_support):
                     room_to_obstacle_atr = (price - nearest_support) / atr
-                if np.isfinite(candidate_sl) and 0.60 <= risk_atr <= 2.20 and room_ok:
+                structure_room_ok = bool(room_ok)
+                if stop_distance_ok and room_ok:
                     entry = price
                     sl = candidate_sl
                     tp = entry - target_distance
-                elif np.isfinite(candidate_sl) and 0.60 <= risk_atr <= 2.20 and not room_ok:
+                elif stop_distance_ok and not room_ok:
                     signal = "AGUARDAR"
                     opportunity = "BLOQUEADO — ESPAÇO INSUFICIENTE"
                     setup_type = "SUPORTE PRÓXIMO DO ALVO"
@@ -1555,8 +1561,62 @@ def analyze_market(market):
         setup_type = "STOP FORA DA FAIXA ATR OU ESTRUTURA INDISPONÍVEL"
         direction_score = max(score_long, score_short)
 
+    # Diagnóstico da direção mais forte, mesmo quando ainda não existe entrada.
+    diagnostic_direction = "LONG" if score_long >= score_short else "SHORT"
+    if diagnostic_direction == "LONG":
+        macro_aligned = bool(bull_4h and bull_1h)
+        trend_15m_aligned = bool(bull_15m)
+        pullback_ok = bool(long_pullback_touch)
+        candle_ok = bool(bullish_close)
+        directional_ok = bool(long_directional)
+        momentum_ok = bool(long_momentum)
+        opposite_obstacle = "resistência"
+    else:
+        macro_aligned = bool(bear_4h and bear_1h)
+        trend_15m_aligned = bool(bear_15m)
+        pullback_ok = bool(short_pullback_touch)
+        candle_ok = bool(bearish_close)
+        directional_ok = bool(short_directional)
+        momentum_ok = bool(short_momentum)
+        opposite_obstacle = "suporte"
+
+    diagnostic_checks = [
+        ("Confluência macro 4H + 1H", macro_aligned, "obrigatório"),
+        ("Tendência 15M alinhada", trend_15m_aligned, "contexto"),
+        ("Retração nas EMAs", pullback_ok, "obrigatório"),
+        ("Fechamento do candle a favor", candle_ok, "obrigatório"),
+        ("ADX >= 18", bool(trend_strength), "obrigatório"),
+        ("DI na direção do sinal", directional_ok, "obrigatório"),
+        ("Preço sem extensão excessiva", bool(not_chasing), "obrigatório"),
+        ("RSI na faixa de momentum", momentum_ok, "pontuação"),
+        ("RVOL >= 0,75x", bool(volume_ok), "pontuação"),
+        ("Score >= 75", bool((score_long if diagnostic_direction == "LONG" else score_short) >= 75), "obrigatório"),
+    ]
+    if structure_room_ok is not None:
+        diagnostic_checks.append((f"Espaço até {opposite_obstacle}", structure_room_ok, "obrigatório"))
+    if stop_distance_ok is not None:
+        diagnostic_checks.append(("Stop estrutural entre 0,60 e 2,20 ATR", stop_distance_ok, "obrigatório"))
+
+    diagnostic_blockers = [
+        name for name, passed, requirement in diagnostic_checks
+        if requirement == "obrigatório" and not passed
+    ]
+    if signal == "AGUARDAR" and opportunity == "BLOQUEADO — ESPAÇO INSUFICIENTE":
+        if not any(opposite_obstacle in item for item in diagnostic_blockers):
+            diagnostic_blockers.append(f"Pouco espaço até {opposite_obstacle} para alcançar 1,5R")
+    if signal == "AGUARDAR" and "STOP FORA" in setup_type:
+        diagnostic_blockers.append("Stop estrutural fora da faixa ATR ou indisponível")
+    if not diagnostic_blockers and signal == "AGUARDAR":
+        diagnostic_blockers.append("Confluência parcial: aguardar novo candle fechado de 15M")
+
     return {
         **market,
+        "diagnostic_direction": diagnostic_direction,
+        "diagnostic_checks": " | ".join(
+            f'{"OK" if passed else "PENDENTE"}: {name} ({requirement})'
+            for name, passed, requirement in diagnostic_checks
+        ),
+        "diagnostic_blockers": "; ".join(diagnostic_blockers),
         "signal": signal,
         "opportunity_status": opportunity,
         "setup_type": setup_type,
@@ -1704,6 +1764,32 @@ try:
         c3.metric("SHORT", shorts)
         c4.metric("EM FORMAÇÃO", pre)
         c5.metric("FALHAS", len(errors))
+
+        with st.expander("🔎 DIAGNÓSTICO DOS SINAIS", expanded=False):
+            st.caption("Mostra por que cada ativo ainda não confirmou uma entrada. Itens de pontuação não são bloqueios obrigatórios.")
+            diagnostic_view = df[df["signal"] == "AGUARDAR"].copy()
+            if diagnostic_view.empty:
+                st.success("Todos os ativos com sinal direcional foram confirmados ou não há setups pendentes.")
+            else:
+                diagnostic_table = diagnostic_view[[
+                    "symbol", "diagnostic_direction", "signal_score",
+                    "opportunity_status", "setup_type", "diagnostic_blockers",
+                ]].rename(columns={
+                    "symbol": "ATIVO",
+                    "diagnostic_direction": "DIREÇÃO AVALIADA",
+                    "signal_score": "SCORE",
+                    "opportunity_status": "STATUS",
+                    "setup_type": "SETUP",
+                    "diagnostic_blockers": "MOTIVOS PARA AGUARDAR",
+                })
+                st.dataframe(diagnostic_table, hide_index=True, use_container_width=True)
+                with st.expander("Ver todas as verificações por ativo", expanded=False):
+                    detail = diagnostic_view[["symbol", "diagnostic_direction", "diagnostic_checks"]].rename(columns={
+                        "symbol": "ATIVO",
+                        "diagnostic_direction": "DIREÇÃO",
+                        "diagnostic_checks": "VERIFICAÇÕES",
+                    })
+                    st.dataframe(detail, hide_index=True, use_container_width=True)
 
         with st.expander("⚙️ FILTROS AVANÇADOS", expanded=False):
             filter_col1, filter_col2 = st.columns(2)
