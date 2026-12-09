@@ -1753,7 +1753,7 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m):
             and ema9_5 > ema21_5
             and plus5 > minus5
         )
-        recent_structure = after_breakout.tail(12)
+        recent_structure = candles5[candles5["timestamp"] <= int(last5["timestamp"])].tail(12)
         stop = float(recent_structure["low"].min()) - 0.25 * atr5
         directional_ok = plus5 > minus5
         opposite_pivots = []
@@ -1771,7 +1771,7 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m):
             and ema9_5 < ema21_5
             and minus5 > plus5
         )
-        recent_structure = after_breakout.tail(12)
+        recent_structure = candles5[candles5["timestamp"] <= int(last5["timestamp"])].tail(12)
         stop = float(recent_structure["high"].max()) + 0.25 * atr5
         directional_ok = minus5 > plus5
         opposite_pivots = []
@@ -1793,19 +1793,23 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m):
     anti_chase_ok = bool(range_atr5 <= 1.80 and ema9_dist5 <= 1.00 and ema21_dist5 <= 1.50)
     adx_ok = adx5 >= 16
     volume_ok = rvol5 >= 0.75
+    one_hour_opposed = bear1 if direction == "LONG" else bull1
     score = (
         (30 if macro_ok else 0)
-        + (15 if one_hour_ok else 0)
+        + (10 if one_hour_ok else 0)
+        + (10 if trend15_ok else 0)
         + (20 if (breakout_long or breakout_short) else 0)
         + (20 if five_min_confirm else 0)
         + (5 if adx_ok else 0)
-        + (5 if directional_ok else 0)
-        + (5 if volume_ok else 0)
+        + (3 if directional_ok else 0)
+        + (2 if volume_ok else 0)
     )
 
     blockers = []
     if not macro_ok:
         blockers.append("Tendência 4H não alinhada")
+    if one_hour_opposed:
+        blockers.append("Tendência 1H contrária; não operar contra a confirmação horária")
     if not five_min_confirm:
         blockers.append("Confirmação 5M ainda não validada")
     if not adx_ok:
@@ -2120,7 +2124,23 @@ def analyze_market(market):
     if not diagnostic_blockers and signal == "AGUARDAR":
         diagnostic_blockers.append("Confluência parcial: aguardar novo candle fechado de 15M")
 
-    momentum = analyze_momentum_continuation(market, context_4h, context_1h, trigger)
+    try:
+        momentum = analyze_momentum_continuation(market, context_4h, context_1h, trigger)
+    except Exception as momentum_error:
+        momentum = {
+            "momentum_status": "INDISPONÍVEL",
+            "momentum_direction": "—",
+            "momentum_score": 0,
+            "momentum_reason": f"Falha isolada no motor Momentum: {str(momentum_error)[:180]}",
+            "momentum_entry": np.nan,
+            "momentum_stop_loss": np.nan,
+            "momentum_take_profit": np.nan,
+            "momentum_candle_timestamp": np.nan,
+            "momentum_breakout_level": np.nan,
+            "momentum_rvol_5m": np.nan,
+            "momentum_adx_5m": np.nan,
+            "momentum_context_1h": "LATERAL",
+        }
 
     return {
         **market,
