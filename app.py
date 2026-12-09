@@ -2570,45 +2570,6 @@ try:
                         "momentum_take_profit": "ALVO 1,5R", "momentum_score": "SCORE",
                     }), hide_index=True, use_container_width=True)
 
-        momentum_view = df[df["momentum_status"].isin(["CONFIRMADO", "MONITORAR"])].copy()
-        with st.expander(
-            f"⚡ VEXA MOMENTUM CONTINUATION · {len(momentum_view)} candidatos",
-            expanded=True,
-        ):
-            st.caption(
-                "Motor experimental independente: rompimento de range 15M + confirmação 5M. "
-                "Não altera os sinais nem o Paper Trading principal."
-            )
-            if momentum_view.empty:
-                st.info("Nenhum rompimento ou aproximação relevante do range 15M neste ciclo.")
-            else:
-                momentum_display = momentum_view[[
-                    "symbol", "momentum_direction", "momentum_status", "momentum_score",
-                    "momentum_context_1h", "momentum_adx_5m", "momentum_rvol_5m",
-                    "momentum_reason",
-                ]].rename(columns={
-                    "symbol": "ATIVO",
-                    "momentum_direction": "DIREÇÃO",
-                    "momentum_status": "STATUS",
-                    "momentum_score": "SCORE",
-                    "momentum_context_1h": "CONTEXTO 1H",
-                    "momentum_adx_5m": "ADX 5M",
-                    "momentum_rvol_5m": "RVOL 5M",
-                    "momentum_reason": "DIAGNÓSTICO",
-                })
-                st.dataframe(momentum_display, hide_index=True, use_container_width=True)
-                confirmed_momentum = momentum_view[momentum_view["momentum_status"] == "CONFIRMADO"]
-                if not confirmed_momentum.empty:
-                    st.caption("Níveis de referência do laboratório — não são ordens reais.")
-                    st.dataframe(confirmed_momentum[[
-                        "symbol", "momentum_direction", "momentum_entry",
-                        "momentum_stop_loss", "momentum_take_profit", "momentum_score",
-                    ]].rename(columns={
-                        "symbol": "ATIVO", "momentum_direction": "DIREÇÃO",
-                        "momentum_entry": "ENTRADA 5M", "momentum_stop_loss": "STOP",
-                        "momentum_take_profit": "ALVO 1,5R", "momentum_score": "SCORE",
-                    }), hide_index=True, use_container_width=True)
-
         # Gráficos de sinais confirmados ficam recolhidos para reduzir ruído visual.
         if not confirmed.empty:
             with st.expander(f"Gráficos dos {len(confirmed)} sinais confirmados", expanded=False):
