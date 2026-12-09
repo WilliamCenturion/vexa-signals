@@ -714,9 +714,60 @@ def paper_open_confirmed_signals(confirmed_frame):
     return open_count, messages
 
 
+def get_paper_management_candles(exchange, symbol, signal_candle_timestamp):
+    """
+    Busca candles fechados de 5m após o candle de sinal de 15m.
+    Separado do timeframe do Scanner para proteger posições com mais granularidade.
+    """
+    if exchange != "Hyperliquid":
+        raise ValueError("Exchange não suportada no gerenciamento Paper Trading.")
+
+    interval_ms = 5 * 60 * 1000
+    scanner_interval_ms = 15 * 60 * 1000
+    now_ms = int(time.time() * 1000)
+    start_ms = int(signal_candle_timestamp) + scanner_interval_ms
+
+    if start_ms >= now_ms:
+        return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume"])
+
+    request = {
+        "type": "candleSnapshot",
+        "req": {
+            "coin": symbol,
+            "interval": "5m",
+            "startTime": start_ms,
+            "endTime": now_ms,
+        },
+    }
+    response = requests.post(
+        BASE_HL, json=request, headers=HEADERS, timeout=20
+    )
+    response.raise_for_status()
+    raw = response.json()
+    candles = pd.DataFrame([{
+        "timestamp": int(item["t"]),
+        "open": float(item["o"]),
+        "high": float(item["h"]),
+        "low": float(item["l"]),
+        "close": float(item["c"]),
+        "volume": float(item["v"]),
+    } for item in raw])
+
+    if candles.empty:
+        return candles
+
+    candles = (
+        candles.drop_duplicates("timestamp")
+        .sort_values("timestamp")
+        .reset_index(drop=True)
+    )
+    current_open = (now_ms // interval_ms) * interval_ms
+    return candles[candles["timestamp"] < current_open].copy()
+
+
 def paper_close_open_trades():
     """
-    Gerencia posições simuladas em candles fechados de 15m.
+    Gerencia posições simuladas em candles fechados de 5m.
     Proteção progressiva compatível com alvo fixo de 1.5R:
     +1R move para break-even líquido; +1.25R protege +0.5R.
     O stop só avança, nunca recua.
@@ -733,8 +784,9 @@ def paper_close_open_trades():
     messages = []
     for trade in opened.to_dict("records"):
         try:
-            market = {"exchange": trade["exchange"], "symbol": trade["symbol"]}
-            candles = get_candles(market)
+            candles = get_paper_management_candles(
+                trade["exchange"], trade["symbol"], int(trade["candle_timestamp"])
+            )
 
             entry = float(trade["entry_price"])
             qty = float(trade["quantity"])
@@ -751,8 +803,8 @@ def paper_close_open_trades():
                 continue
 
             signal_candle_ts = int(trade["candle_timestamp"])
-            # Reprocessa a sequência fechada desde a entrada para reconstruir
-            # o trailing stop de forma determinística, sem depender de migração SQL.
+            # Reprocessa a sequência de candles 5m fechados desde a entrada para
+            # reconstruir o trailing stop de forma determinística.
             future = candles[candles["timestamp"] > signal_candle_ts]
             if future.empty:
                 continue
