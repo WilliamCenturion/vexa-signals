@@ -1692,7 +1692,6 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m):
     range_high = float(prior["high"].max())
     range_low = float(prior["low"].min())
     close15 = float(last15["close"])
-    open15 = float(last15["open"])
     atr15 = float(last15["atr"])
     breakout_long = close15 > range_high and float(prev15["close"]) <= range_high
     breakout_short = close15 < range_low and float(prev15["close"]) >= range_low
@@ -1734,7 +1733,6 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m):
         return result
 
     last5 = after_breakout.iloc[-1]
-    prev5 = after_breakout.iloc[-2] if len(after_breakout) > 1 else None
     entry = float(last5["close"])
     atr5 = float(last5["atr"])
     adx5 = float(last5["adx"])
@@ -1796,6 +1794,8 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m):
     anti_chase_ok = bool(range_atr5 <= 1.80 and ema9_dist5 <= 1.00 and ema21_dist5 <= 1.50)
     adx_ok = adx5 >= 16
     volume_ok = rvol5 >= 0.75
+    stop_side_ok = stop < entry if direction == "LONG" else stop > entry
+    target_valid = target > 0 and np.isfinite(target)
     one_hour_opposed = bear1 if direction == "LONG" else bull1
     score = (
         (30 if macro_ok else 0)
@@ -1827,6 +1827,8 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m):
         blockers.append("Stop estrutural fora da faixa de 0,40 a 2,50 ATR 5M")
     if not obstacle_room_ok:
         blockers.append("Espaço insuficiente até estrutura contrária")
+    if not stop_side_ok or not target_valid:
+        blockers.append("Stop/alvo estrutural inválido para a direção")
     if score < 75:
         blockers.append("Score Momentum abaixo de 75")
 
@@ -1843,7 +1845,7 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m):
         ),
         "momentum_status": "CONFIRMADO" if not blockers else "MONITORAR",
     })
-    if not (0 < stop_distance and np.isfinite(entry) and np.isfinite(stop) and np.isfinite(target)):
+    if not (0 < stop_distance and np.isfinite(entry) and np.isfinite(stop) and np.isfinite(target) and stop_side_ok and target_valid):
         result["momentum_status"] = "MONITORAR"
         result["momentum_reason"] = "Níveis de entrada/stop/alvo inválidos; simulação bloqueada."
     return result
