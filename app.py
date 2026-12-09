@@ -2139,10 +2139,10 @@ def analyze_market(market):
     if not diagnostic_blockers and signal == "AGUARDAR":
         diagnostic_blockers.append("Confluência parcial: aguardar novo candle fechado de 15M")
 
-    trigger_5m = add_indicators(get_recent_closed_candles(
-        market["exchange"], market["symbol"], "5m", 260
-    ))
     try:
+        trigger_5m = add_indicators(get_recent_closed_candles(
+            market["exchange"], market["symbol"], "5m", 260
+        ))
         momentum = analyze_momentum_continuation(market, context_4h, context_1h, trigger, trigger_5m)
     except Exception as momentum_error:
         momentum = {
