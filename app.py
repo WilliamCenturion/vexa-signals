@@ -1535,36 +1535,6 @@ def analyze_market(market):
 
 
 
-with st.sidebar:
-    st.markdown("### VEXA PARTNERS")
-    st.markdown(
-        """
-        <div style="
-            background:#1B1B1B;
-            border:1px solid #3A3214;
-            border-radius:10px;
-            padding:18px 12px;
-            text-align:center;
-            min-height:230px;
-            display:flex;
-            flex-direction:column;
-            justify-content:center;
-        ">
-          <div style="color:#F5C518;font-size:12px;font-weight:700;letter-spacing:1px;">
-            ESPAÇO PUBLICITÁRIO
-          </div>
-          <div style="color:#B7B7B7;font-size:13px;margin-top:12px;">
-            Área reservada para parceiros e anúncios.
-          </div>
-          <div style="color:#777;font-size:11px;margin-top:18px;">
-            PUBLICIDADE
-          </div>
-        </div>
-        """,
-        unsafe_allow_html=True
-    )
-    st.caption("Dados públicos | Sem execução automática")
-
 if st.button("🔄 Atualizar scanner", type="primary"):
     st.cache_data.clear()
 
