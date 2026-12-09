@@ -52,35 +52,41 @@ div[data-testid="stMetricValue"] { color:#FFFFFF !important; }
 .stButton>button:hover { background:#FFD83D; color:#090909; }
 [data-testid="stDataFrame"] { border:1px solid #3A3214; }
 small { color:#B7A96B !important; }
-.vexa-brand { margin: 8px 0 18px 0; }
+.vexa-brand { margin: 0 0 10px 0; }
 .vexa-wordmark {
   color: #D6B84A;
-  font-size: clamp(2.8rem, 5vw, 4.2rem);
-  line-height: 1;
+  font-size: clamp(2.45rem, 4vw, 3.35rem);
+  line-height: 0.98;
   font-weight: 850;
-  letter-spacing: 0.16em;
+  font-style: italic;
+  letter-spacing: 0.12em;
   font-family: Inter, "Segoe UI", sans-serif;
 }
 .vexa-subtitle {
   color: #E7E7E7;
-  font-size: 0.88rem;
+  font-size: 0.76rem;
   font-weight: 700;
-  letter-spacing: 0.23em;
-  margin-top: 10px;
+  letter-spacing: 0.20em;
+  margin-top: 5px;
 }
 .vexa-description {
   color: #858B96;
-  font-size: 0.72rem;
-  letter-spacing: 0.13em;
-  margin-top: 5px;
+  font-size: 0.66rem;
+  letter-spacing: 0.11em;
+  margin-top: 3px;
 }
+.block-container { padding-top: 1.35rem; padding-bottom: 2rem; }
+div[data-testid="stVerticalBlock"] { gap: 0.75rem; }
+div[data-testid="stTabs"] button { font-weight: 700; letter-spacing: 0.04em; }
+div[data-testid="stMetric"] { padding: 10px 12px; }
+
 .vexa-notice {
-  background: #191919;
-  border: 1px solid #806A25;
-  border-left: 4px solid #D6B84A;
-  border-radius: 9px;
-  padding: 15px 18px;
-  margin: 14px 0 20px 0;
+  background: #151515;
+  border: 1px solid #51451f;
+  border-left: 3px solid #D6B84A;
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin: 8px 0 12px 0;
 }
 .vexa-notice-title {
   color: #E4BD45;
@@ -123,9 +129,9 @@ st.caption("HYPERLIQUID | CONFLUÊNCIA 4H + 1H | SETUP 15M")
 st.markdown(
     """
     <div class="vexa-notice">
-      <div class="vexa-notice-title">⚠ IMPORTANT NOTICE</div>
+      <div class="vexa-notice-title">⚠ ANALYTICAL MODE</div>
       <div class="vexa-notice-text">
-        Analytical signals only. No orders are placed. Validate every setup before trading.
+        Signals for analysis only · No orders are executed.
       </div>
     </div>
     """,
@@ -1486,86 +1492,96 @@ try:
     shorts = int((df["signal"] == "SHORT").sum())
     pre = int((df["opportunity_status"] == "EM FORMAÇÃO").sum())
 
-    st.markdown("## VEXA — MARKET CHARTS")
-    chart_market_options = (
-        markets[["exchange", "symbol"]]
-        .drop_duplicates()
-        .sort_values(["symbol", "exchange"])
-        .to_dict("records")
-    )
-    if chart_market_options:
-        chart_labels = [
-            f'{item["symbol"]} — {item["exchange"]}'
-            for item in chart_market_options
-        ]
-        preferred_index = next(
-            (i for i, item in enumerate(chart_market_options)
-             if item["symbol"] == "BTC"),
-            0,
+    scanner_tab, charts_tab, analytics_tab = st.tabs(["SCANNER", "GRÁFICOS", "ANALYTICS"])
+
+    with charts_tab:
+        st.markdown("### Gráfico de mercado")
+        st.markdown("## VEXA — MARKET CHARTS")
+        chart_market_options = (
+            markets[["exchange", "symbol"]]
+            .drop_duplicates()
+            .sort_values(["symbol", "exchange"])
+            .to_dict("records")
         )
-        selected_chart_label = st.selectbox(
-            "Ativo do gráfico",
-            options=chart_labels,
-            index=preferred_index,
-            key="vexa_market_chart_asset",
-        )
-        selected_chart_market = chart_market_options[chart_labels.index(selected_chart_label)]
-
-        st.caption("PERÍODO DO GRÁFICO")
-        st.segmented_control(
-            "Período no gráfico",
-            options=CHART_TIMEFRAMES,
-            key="vexa_chart_tf_inline",
-            label_visibility="collapsed",
-        )
-        market_chart_timeframe = st.session_state["vexa_chart_tf_inline"]
-        try:
-            market_candles = get_chart_candles(
-                selected_chart_market["exchange"],
-                selected_chart_market["symbol"],
-                chart_timeframe=market_chart_timeframe,
-                anchor_ms=None,
+        if chart_market_options:
+            chart_labels = [
+                f'{item["symbol"]} — {item["exchange"]}'
+                for item in chart_market_options
+            ]
+            preferred_index = next(
+                (i for i, item in enumerate(chart_market_options)
+                 if item["symbol"] == "BTC"),
+                0,
             )
-            render_candlestick_chart(
-                market_candles,
-                f'{selected_chart_market["symbol"]} | {selected_chart_market["exchange"]} | {market_chart_timeframe.upper()}',
-                height=520,
+            selected_chart_label = st.selectbox(
+                "Ativo do gráfico",
+                options=chart_labels,
+                index=preferred_index,
+                key="vexa_market_chart_asset",
             )
-        except Exception as chart_error:
-            st.warning(f"Gráfico indisponível: {chart_error}")
-    else:
-        st.info("Nenhum ativo disponível para exibição no gráfico.")
+            selected_chart_market = chart_market_options[chart_labels.index(selected_chart_label)]
 
-    st.markdown("## VEXA — MARKET OVERVIEW")
-    c1,c2,c3,c4,c5 = st.columns(5)
-    c1.metric("MERCADOS ANALISADOS", len(df))
-    c2.metric("LONG", longs)
-    c3.metric("SHORT", shorts)
-    c4.metric("EM FORMAÇÃO", pre)
-    c5.metric("FALHAS", len(errors))
-
-    with st.expander("⚙️ FILTROS AVANÇADOS", expanded=False):
-        filter_col1, filter_col2 = st.columns(2)
-        with filter_col1:
-            direction_filter = st.multiselect(
-                "Direção", ["LONG", "SHORT", "AGUARDAR"],
-                default=["LONG", "SHORT", "AGUARDAR"]
+            st.caption("PERÍODO DO GRÁFICO")
+            st.segmented_control(
+                "Período no gráfico",
+                options=CHART_TIMEFRAMES,
+                key="vexa_chart_tf_inline",
+                label_visibility="collapsed",
             )
-        with filter_col2:
-            min_score = st.slider("Pontuação mínima", 0, 100, 0, 5)
+            market_chart_timeframe = st.session_state["vexa_chart_tf_inline"]
+            try:
+                market_candles = get_chart_candles(
+                    selected_chart_market["exchange"],
+                    selected_chart_market["symbol"],
+                    chart_timeframe=market_chart_timeframe,
+                    anchor_ms=None,
+                )
+                render_candlestick_chart(
+                    market_candles,
+                    f'{selected_chart_market["symbol"]} | {selected_chart_market["exchange"]} | {market_chart_timeframe.upper()}',
+                    height=520,
+                )
+            except Exception as chart_error:
+                st.warning(f"Gráfico indisponível: {chart_error}")
+        else:
+            st.info("Nenhum ativo disponível para exibição no gráfico.")
 
-    view = df[
-        (df["exchange"] == "Hyperliquid")
-        & df["signal"].isin(direction_filter)
-        & (df["signal_score"] >= min_score)
-    ].copy()
+    with scanner_tab:
+        st.markdown("### Visão geral")
+        c1,c2,c3,c4,c5 = st.columns(5)
+        c1.metric("MERCADOS ANALISADOS", len(df))
+        c2.metric("LONG", longs)
+        c3.metric("SHORT", shorts)
+        c4.metric("EM FORMAÇÃO", pre)
+        c5.metric("FALHAS", len(errors))
 
-    scanner_tab, analytics_tab = st.tabs(["MARKET SCANNER", "VEXA ANALYTICS"])
+        with st.expander("⚙️ FILTROS AVANÇADOS", expanded=False):
+            filter_col1, filter_col2 = st.columns(2)
+            with filter_col1:
+                direction_filter = st.multiselect(
+                    "Direção", ["LONG", "SHORT", "AGUARDAR"],
+                    default=["LONG", "SHORT", "AGUARDAR"]
+                )
+            with filter_col2:
+                min_score = st.slider("Pontuação mínima", 0, 100, 0, 5)
+
+        view = df[
+            (df["exchange"] == "Hyperliquid")
+            & df["signal"].isin(direction_filter)
+            & (df["signal_score"] >= min_score)
+        ].copy()
+
+        scanner_tab, analytics_tab = st.tabs(["MARKET SCANNER", "VEXA ANALYTICS"])
+        view = df[
+            (df["exchange"] == "Hyperliquid")
+            & df["signal"].isin(direction_filter)
+            & (df["signal_score"] >= min_score)
+        ].copy()
 
     with scanner_tab:
         # Cards compactos de oportunidade — visão principal do scanner.
-        st.markdown("## VEXA — MARKET SCANNER")
-        st.caption("Oportunidades ordenadas por confirmação e força do score. Os cards exibem contexto, não recomendações.")
+        st.markdown("### Oportunidades")
+        st.caption("Sinais ordenados por confirmação e pontuação.")
         if view.empty:
             st.info("Nenhum ativo corresponde aos filtros selecionados.")
         else:
