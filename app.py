@@ -1496,7 +1496,6 @@ try:
 
     with charts_tab:
         st.markdown("### Gráfico de mercado")
-        st.markdown("## VEXA — MARKET CHARTS")
         chart_market_options = (
             markets[["exchange", "symbol"]]
             .drop_duplicates()
@@ -1565,13 +1564,6 @@ try:
             with filter_col2:
                 min_score = st.slider("Pontuação mínima", 0, 100, 0, 5)
 
-        view = df[
-            (df["exchange"] == "Hyperliquid")
-            & df["signal"].isin(direction_filter)
-            & (df["signal_score"] >= min_score)
-        ].copy()
-
-        scanner_tab, analytics_tab = st.tabs(["MARKET SCANNER", "VEXA ANALYTICS"])
         view = df[
             (df["exchange"] == "Hyperliquid")
             & df["signal"].isin(direction_filter)
