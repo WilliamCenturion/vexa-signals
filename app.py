@@ -658,6 +658,7 @@ def paper_open_confirmed_signals(confirmed_frame):
             "direction": direction,
             "status": "OPEN",
             "candle_timestamp": int(row["candle_timestamp"]),
+            "management_candle_timestamp": int(row["candle_timestamp"]),
             "opened_at": pd.to_datetime(int(row["candle_timestamp"]), unit="ms", utc=True).isoformat(),
             "entry_price": entry,
             "stop_loss": stop,
@@ -715,7 +716,11 @@ def paper_open_confirmed_signals(confirmed_frame):
 
 
 def paper_close_open_trades():
-    """Avalia somente candles posteriores ao candle que gerou a entrada."""
+    """
+    Gerencia posições simuladas em candles fechados de 15m.
+    Proteção progressiva: +1R move para break-even líquido; +1.5R protege +0.5R;
+    +2R protege +1R. O stop só avança, nunca recua.
+    """
     try:
         opened = paper_load_trades(status="OPEN", limit=500)
     except Exception as exc:
@@ -730,68 +735,158 @@ def paper_close_open_trades():
         try:
             market = {"exchange": trade["exchange"], "symbol": trade["symbol"]}
             candles = get_candles(market)
-            future = candles[candles["timestamp"] > int(trade["candle_timestamp"])]
-            if future.empty:
-                continue
-
-            exit_price = None
-            exit_reason = None
-            for candle in future.sort_values("timestamp").to_dict("records"):
-                high = float(candle["high"])
-                low = float(candle["low"])
-                stop = float(trade["stop_loss"])
-                target = float(trade["take_profit"])
-                if trade["direction"] == "LONG":
-                    hit_stop = low <= stop
-                    hit_target = high >= target
-                else:
-                    hit_stop = high >= stop
-                    hit_target = low <= target
-
-                # Se TP e SL aparecem no mesmo candle, assume SL primeiro (conservador).
-                if hit_stop:
-                    exit_price, exit_reason = stop, "SL"
-                    break
-                if hit_target:
-                    exit_price, exit_reason = target, "TP"
-                    break
-
-            if exit_price is None:
-                continue
 
             entry = float(trade["entry_price"])
             qty = float(trade["quantity"])
-            if trade["direction"] == "LONG":
-                gross = (exit_price - entry) * qty
-            else:
-                gross = (entry - exit_price) * qty
-
-            entry_fee = float(trade["notional_usdt"]) * PAPER_FEE_RATE
-            exit_fee = (exit_price * qty) * PAPER_FEE_RATE
-            fees = entry_fee + exit_fee
-            net = gross - fees
-
-            supabase_request(
-                "PATCH",
-                "paper_trades",
-                params={"id": f"eq.{trade['id']}", "status": "eq.OPEN"},
-                payload={
-                    "status": "CLOSED",
-                    "exit_price": exit_price,
-                    "exit_reason": exit_reason,
-                    "closed_at": brasilia_now().tz_convert("UTC").isoformat(),
-                    "gross_pnl": gross,
-                    "fees_usdt": fees,
-                    "net_pnl": net,
-                },
-                prefer="return=minimal",
+            original_risk = (
+                float(trade.get("risk_amount") or 0) / qty
+                if qty > 0 else 0.0
             )
-            closed_count += 1
+            if not np.isfinite(original_risk) or original_risk <= 0:
+                messages.append(f"{trade.get('symbol', 'Ativo')}: risco inicial inválido; gerenciamento ignorado.")
+                continue
+
+            direction = str(trade["direction"]).upper()
+            if direction not in ("LONG", "SHORT"):
+                continue
+
+            signal_candle_ts = int(trade["candle_timestamp"])
+            managed_ts_raw = trade.get("management_candle_timestamp")
+            managed_ts = (
+                int(managed_ts_raw)
+                if managed_ts_raw is not None and pd.notna(managed_ts_raw)
+                else signal_candle_ts
+            )
+            future = candles[candles["timestamp"] > max(signal_candle_ts, managed_ts)]
+            if future.empty:
+                continue
+
+            current_stop = float(trade["stop_loss"])
+            target = float(trade["take_profit"])
+            initial_stop = entry - original_risk if direction == "LONG" else entry + original_risk
+            last_processed_ts = managed_ts
+            exit_price = None
+            exit_reason = None
+
+            for candle in future.sort_values("timestamp").to_dict("records"):
+                high = float(candle["high"])
+                low = float(candle["low"])
+                if direction == "LONG":
+                    hit_stop = low <= current_stop
+                    hit_target = high >= target
+                else:
+                    hit_stop = high >= current_stop
+                    hit_target = low <= target
+
+                # Quando stop e alvo cabem no mesmo candle, assume o stop primeiro.
+                if hit_stop:
+                    exit_price = current_stop
+                    tolerance = original_risk * 0.05
+                    if direction == "LONG":
+                        if abs(current_stop - initial_stop) <= tolerance:
+                            exit_reason = "SL"
+                        elif abs(current_stop - entry) <= tolerance:
+                            exit_reason = "BE"
+                        else:
+                            exit_reason = "TRAILING_SL"
+                    else:
+                        if abs(current_stop - initial_stop) <= tolerance:
+                            exit_reason = "SL"
+                        elif abs(current_stop - entry) <= tolerance:
+                            exit_reason = "BE"
+                        else:
+                            exit_reason = "TRAILING_SL"
+                    last_processed_ts = int(candle["timestamp"])
+                    break
+
+                if hit_target:
+                    exit_price = target
+                    exit_reason = "TP"
+                    last_processed_ts = int(candle["timestamp"])
+                    break
+
+                # Atualiza a proteção somente após o fechamento do candle.
+                # O novo stop passa a valer a partir do candle seguinte.
+                favorable_r = (
+                    (high - entry) / original_risk
+                    if direction == "LONG"
+                    else (entry - low) / original_risk
+                )
+                locked_r = None
+                if favorable_r >= 2.0:
+                    locked_r = 1.0
+                elif favorable_r >= 1.5:
+                    locked_r = 0.5
+                elif favorable_r >= 1.0:
+                    locked_r = 0.0
+
+                if locked_r is not None:
+                    if direction == "LONG":
+                        candidate_stop = entry + locked_r * original_risk
+                        if locked_r == 0.0:
+                            # Break-even líquido aproximado, incluindo taxa de entrada e saída.
+                            candidate_stop = max(
+                                candidate_stop,
+                                entry * (1 + PAPER_FEE_RATE) / (1 - PAPER_FEE_RATE)
+                            )
+                        current_stop = max(current_stop, candidate_stop)
+                    else:
+                        candidate_stop = entry - locked_r * original_risk
+                        if locked_r == 0.0:
+                            candidate_stop = min(
+                                candidate_stop,
+                                entry * (1 - PAPER_FEE_RATE) / (1 + PAPER_FEE_RATE)
+                            )
+                        current_stop = min(current_stop, candidate_stop)
+
+                last_processed_ts = int(candle["timestamp"])
+
+            if exit_price is not None:
+                if direction == "LONG":
+                    gross = (exit_price - entry) * qty
+                else:
+                    gross = (entry - exit_price) * qty
+
+                entry_fee = float(trade["notional_usdt"]) * PAPER_FEE_RATE
+                exit_fee = (exit_price * qty) * PAPER_FEE_RATE
+                fees = entry_fee + exit_fee
+                net = gross - fees
+
+                supabase_request(
+                    "PATCH",
+                    "paper_trades",
+                    params={"id": f"eq.{trade['id']}", "status": "eq.OPEN"},
+                    payload={
+                        "status": "CLOSED",
+                        "stop_loss": current_stop,
+                        "management_candle_timestamp": last_processed_ts,
+                        "exit_price": exit_price,
+                        "exit_reason": exit_reason,
+                        "closed_at": brasilia_now().tz_convert("UTC").isoformat(),
+                        "gross_pnl": gross,
+                        "fees_usdt": fees,
+                        "net_pnl": net,
+                    },
+                    prefer="return=minimal",
+                )
+                closed_count += 1
+            else:
+                # Persiste o stop protegido e o cursor para não reprocessar candles antigos
+                # com um stop que só foi ativado posteriormente.
+                supabase_request(
+                    "PATCH",
+                    "paper_trades",
+                    params={"id": f"eq.{trade['id']}", "status": "eq.OPEN"},
+                    payload={
+                        "stop_loss": current_stop,
+                        "management_candle_timestamp": last_processed_ts,
+                    },
+                    prefer="return=minimal",
+                )
         except Exception as exc:
             messages.append(f"{trade.get('symbol', 'Ativo')}: erro ao monitorar ({exc}).")
 
     return closed_count, messages
-
 
 def render_paper_trading_dashboard():
     st.markdown("## VEXA ANALYTICS")
