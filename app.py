@@ -9,7 +9,7 @@ import streamlit as st
 from streamlit_autorefresh import st_autorefresh
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
-from vexa_strategy import generate_signal, CONFIG as STRATEGY_CONFIG
+from vexa_strategy import generate_signal, add_strategy_indicators, CONFIG as STRATEGY_CONFIG
 
 # Horário oficial de Brasília (UTC-3).
 BR_TZ = ZoneInfo("America/Sao_Paulo")
@@ -1859,8 +1859,10 @@ def analyze_market(market):
         cfg=STRATEGY_CONFIG,
     )
 
-    last_5m = candles_5m.iloc[-1]
-    last_1h = candles_1h.iloc[-1]
+    candles_1h_ind = add_strategy_indicators(candles_1h, STRATEGY_CONFIG)
+    candles_5m_ind = add_strategy_indicators(candles_5m, STRATEGY_CONFIG)
+    last_5m = candles_5m_ind.iloc[-1]
+    last_1h = candles_1h_ind.iloc[-1]
     trend_1h = (
         "ALTA" if float(last_1h["ema_50"]) > float(last_1h["ema_200"])
         and float(last_1h["close"]) > float(last_1h["ema_50"])
