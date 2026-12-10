@@ -2143,6 +2143,7 @@ def analyze_market(market):
     if not diagnostic_blockers and signal == "AGUARDAR":
         diagnostic_blockers.append("Confluência parcial: aguardar novo candle fechado de 15M")
 
+    trigger_5m = pd.DataFrame()
     try:
         trigger_5m = add_indicators(get_recent_closed_candles(
             market["exchange"], market["symbol"], "5m", 260
@@ -2165,9 +2166,119 @@ def analyze_market(market):
             "momentum_context_1h": "LATERAL",
         }
 
+    # Camada antecipada de rejeição EMA 9/21 em 5M.
+    # É apenas PRÉ-SINAL visual: nunca alimenta a lista de ordens Paper.
+    early = {
+        "early_signal_status": "SEM PRÉ-SINAL",
+        "early_signal_direction": "—",
+        "early_signal_score": 0,
+        "early_signal_setup": "—",
+        "early_signal_trigger": np.nan,
+        "early_signal_invalidation": np.nan,
+        "early_signal_reason": "Aguardando rejeição de EMA no candle fechado de 5M.",
+        "early_signal_timestamp": np.nan,
+    }
+    if len(trigger_5m) >= 205:
+        e5 = trigger_5m.iloc[-1]
+        p5 = trigger_5m.iloc[-2]
+        e_open = float(e5["open"])
+        e_high = float(e5["high"])
+        e_low = float(e5["low"])
+        e_close = float(e5["close"])
+        e_atr = float(e5["atr"])
+        e_ema9 = float(e5["ema_9"])
+        e_ema21 = float(e5["ema_21"])
+        e_rsi = float(e5["rsi"])
+        e_adx = float(e5["adx"])
+        e_plus = float(e5["plus_di"])
+        e_minus = float(e5["minus_di"])
+        e_rvol = float(e5["rvol"]) if pd.notna(e5["rvol"]) else 0.0
+        e_range = max(e_high - e_low, 0.0)
+        upper_wick = e_high - max(e_open, e_close)
+        lower_wick = min(e_open, e_close) - e_low
+        upper_ratio = upper_wick / e_range if e_range > 0 else 0.0
+        lower_ratio = lower_wick / e_range if e_range > 0 else 0.0
+        prev_rsi = float(p5["rsi"])
+        near_short_ema = (
+            e_high >= e_ema9 - 0.25 * e_atr
+            or e_high >= e_ema21 - 0.20 * e_atr
+        ) if e_atr > 0 else False
+        near_long_ema = (
+            e_low <= e_ema9 + 0.25 * e_atr
+            or e_low <= e_ema21 + 0.20 * e_atr
+        ) if e_atr > 0 else False
+        short_rejection = bool(
+            near_short_ema and e_close < e_ema9
+            and (e_close < e_open or upper_ratio >= 0.28)
+            and e_close <= e_low + 0.58 * e_range
+        )
+        long_rejection = bool(
+            near_long_ema and e_close > e_ema9
+            and (e_close > e_open or lower_ratio >= 0.28)
+            and e_close >= e_high - 0.58 * e_range
+        )
+        short_veto = bool(bull_4h and bull_1h)
+        long_veto = bool(bear_4h and bear_1h)
+        e_bear15 = bear_15m
+        e_bull15 = bull_15m
+        e_short_score = (
+            (30 if short_rejection else 0)
+            + (15 if e_close < e_ema9 and e_ema9 <= e_ema21 else 8 if e_close < e_ema9 else 0)
+            + (10 if e_minus > e_plus else 0)
+            + (10 if e_rsi <= 50 or e_rsi < prev_rsi else 0)
+            + (10 if e_bear15 else 0)
+            + (8 if bear_1h else 0)
+            + (5 if bear_4h else 0)
+            + (5 if e_adx >= 12 else 0)
+            + (5 if e_rvol >= 0.45 else 0)
+        )
+        e_long_score = (
+            (30 if long_rejection else 0)
+            + (15 if e_close > e_ema9 and e_ema9 >= e_ema21 else 8 if e_close > e_ema9 else 0)
+            + (10 if e_plus > e_minus else 0)
+            + (10 if e_rsi >= 50 or e_rsi > prev_rsi else 0)
+            + (10 if e_bull15 else 0)
+            + (8 if bull_1h else 0)
+            + (5 if bull_4h else 0)
+            + (5 if e_adx >= 12 else 0)
+            + (5 if e_rvol >= 0.45 else 0)
+        )
+        e_not_stretched = bool(
+            e_atr > 0 and e_range <= 2.5 * e_atr
+            and abs(e_close - e_ema9) <= 1.8 * e_atr
+        )
+        if short_rejection and not short_veto and e_not_stretched and e_short_score >= 55:
+            early.update({
+                "early_signal_status": "PRÉ-SINAL",
+                "early_signal_direction": "SHORT",
+                "early_signal_score": int(e_short_score),
+                "early_signal_setup": "REJEIÇÃO EMA 9/21 · SHORT",
+                "early_signal_trigger": e_low,
+                "early_signal_invalidation": e_high + 0.15 * e_atr,
+                "early_signal_reason": "Rejeição 5M em EMA 9/21; gatilho na perda da mínima do candle. Não é entrada confirmada.",
+                "early_signal_timestamp": int(e5["timestamp"]),
+            })
+        elif long_rejection and not long_veto and e_not_stretched and e_long_score >= 55:
+            early.update({
+                "early_signal_status": "PRÉ-SINAL",
+                "early_signal_direction": "LONG",
+                "early_signal_score": int(e_long_score),
+                "early_signal_setup": "REJEIÇÃO EMA 9/21 · LONG",
+                "early_signal_trigger": e_high,
+                "early_signal_invalidation": e_low - 0.15 * e_atr,
+                "early_signal_reason": "Rejeição 5M em EMA 9/21; gatilho no rompimento da máxima do candle. Não é entrada confirmada.",
+                "early_signal_timestamp": int(e5["timestamp"]),
+            })
+
+    if signal == "AGUARDAR" and early["early_signal_status"] == "PRÉ-SINAL":
+        opportunity = "PRÉ-SINAL"
+        setup_type = early["early_signal_setup"]
+        direction_score = max(direction_score, early["early_signal_score"])
+
     return {
         **market,
         **momentum,
+        **early,
         "diagnostic_direction": diagnostic_direction,
         "diagnostic_checks": " | ".join(
             f'{"OK" if passed else "PENDENTE"}: {name} ({requirement})'
@@ -2231,7 +2342,7 @@ try:
     df = df.sort_values(["opportunity_status", "signal_score"],
                         ascending=[True, False])
     # Explicit priority order for stable ranking.
-    order = {"CONFIRMADO": 0, "EM FORMAÇÃO": 1, "SEM SINAL": 2}
+    order = {"CONFIRMADO": 0, "PRÉ-SINAL": 1, "EM FORMAÇÃO": 2, "SEM SINAL": 3}
     df["_priority"] = df["opportunity_status"].map(order).fillna(3)
     df = df.sort_values(["_priority", "signal_score"], ascending=[True, False]).drop(columns="_priority")
 
@@ -2274,7 +2385,7 @@ try:
         st.info("Configure SUPABASE_URL e SUPABASE_SECRET_KEY nos Secrets do Streamlit para ativar o histórico permanente.")
     longs = int((df["signal"] == "LONG").sum())
     shorts = int((df["signal"] == "SHORT").sum())
-    pre = int((df["opportunity_status"] == "EM FORMAÇÃO").sum())
+    pre = int(df["opportunity_status"].isin(["EM FORMAÇÃO", "PRÉ-SINAL"]).sum())
 
     scanner_tab, charts_tab, analytics_tab = st.tabs(["SCANNER", "GRÁFICOS", "ANALYTICS"])
 
@@ -2335,7 +2446,7 @@ try:
         c1.metric("MERCADOS ANALISADOS", len(df))
         c2.metric("LONG", longs)
         c3.metric("SHORT", shorts)
-        c4.metric("EM FORMAÇÃO", pre)
+        c4.metric("PRÉ / FORMAÇÃO", pre)
         c5.metric("FALHAS", len(errors))
 
         with st.expander("🔎 DIAGNÓSTICO DOS SINAIS", expanded=False):
@@ -2390,9 +2501,10 @@ try:
             cards_view = view.copy()
             status_priority = {
                 "CONFIRMADO": 0,
-                "EM FORMAÇÃO": 1,
-                "BLOQUEADO — ENTRADA ESTICADA": 2,
-                "SEM SINAL": 3,
+                "PRÉ-SINAL": 1,
+                "EM FORMAÇÃO": 2,
+                "BLOQUEADO — ENTRADA ESTICADA": 3,
+                "SEM SINAL": 4,
             }
             cards_view["_priority"] = cards_view["opportunity_status"].map(status_priority).fillna(4)
             cards_view = cards_view.sort_values(
@@ -2433,9 +2545,13 @@ try:
             for index, (_, row) in enumerate(cards_view.iterrows()):
                 with card_cols[index % 3]:
                     with st.container(border=True):
-                        signal = str(row.get("signal", "AGUARDAR"))
                         status = str(row.get("opportunity_status", "SEM SINAL"))
-                        score = int(max(0, min(100, float(row.get("signal_score", 0) or 0))))
+                        signal = (
+                            str(row.get("early_signal_direction", "AGUARDAR"))
+                            if status == "PRÉ-SINAL" else str(row.get("signal", "AGUARDAR"))
+                        )
+                        raw_score = row.get("early_signal_score", 0) if status == "PRÉ-SINAL" else row.get("signal_score", 0)
+                        score = int(max(0, min(100, float(raw_score or 0))))
                         if signal == "LONG":
                             signal_color, signal_icon = "#4ade80", "▲"
                         elif signal == "SHORT":
@@ -2447,7 +2563,7 @@ try:
                             status_color, status_bg = "#86efac", "#123b2a"
                         elif "ESTICADA" in status:
                             status_color, status_bg = "#fca5a5", "#421d24"
-                        elif status == "EM FORMAÇÃO":
+                        elif status in ("EM FORMAÇÃO", "PRÉ-SINAL"):
                             status_color, status_bg = "#e8d58a", "#3b3218"
                         else:
                             status_color, status_bg = "#cbd5e1", "#252932"
@@ -2521,6 +2637,29 @@ try:
                             + '</div>'
                         )
                         st.markdown(metrics_html, unsafe_allow_html=True)
+
+                        if status == "PRÉ-SINAL":
+                            early_items = [
+                                ("GATILHO 5M", "early_signal_trigger", "#f5c518"),
+                                ("INVALIDAÇÃO", "early_signal_invalidation", "#f87171"),
+                                ("PREÇO ATUAL", "price", "#e5e7eb"),
+                            ]
+                            early_html = (
+                                '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));'
+                                'gap:6px;margin-top:7px;">'
+                                + ''.join([
+                                    f'<div style="background:#17191f;border:1px solid #51451f;border-radius:7px;'
+                                    f'padding:7px 8px;min-width:0;">'
+                                    f'<div style="font-size:9px;color:#9ca3af;white-space:nowrap;">{label}</div>'
+                                    f'<div style="font-size:clamp(11px,1.15vw,14px);font-weight:750;'
+                                    f'color:{accent};margin-top:3px;overflow-wrap:anywhere;">'
+                                    f'{card_price(row, key)}</div></div>'
+                                    for label, key, accent in early_items
+                                ])
+                                + '</div>'
+                            )
+                            st.markdown(early_html, unsafe_allow_html=True)
+                            st.caption(str(row.get("early_signal_reason", "Pré-sinal; aguardar gatilho.")))
 
                         # ENTRY, SL e TP aparecem apenas em oportunidades confirmadas.
                         if status == "CONFIRMADO" and signal in ("LONG", "SHORT"):
