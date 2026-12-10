@@ -2388,8 +2388,12 @@ def analyze_market(market):
         early_status == "PRÉ-SINAL" and early_setup.startswith("REJEIÇÃO EMA 9/21")
     ) or early_status == "GATILHO ATIVADO"
     tactical_macro_aligned = (
-        (early_direction == "SHORT" and (bear_4h or bear_1h))
-        or (early_direction == "LONG" and (bull_4h or bull_1h))
+        (early_direction == "SHORT" and (
+            (bear_4h and not bull_1h) or (bear_1h and not bull_4h)
+        ))
+        or (early_direction == "LONG" and (
+            (bull_4h and not bear_1h) or (bull_1h and not bear_4h)
+        ))
     )
 
     if (
