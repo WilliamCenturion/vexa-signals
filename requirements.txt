@@ -1,5 +1,6 @@
 streamlit>=1.36,<2.0
 requests>=2.31
+ccxt>=4.4.90,<5
 pandas>=2.0
 numpy>=1.26
 plotly>=5.22
