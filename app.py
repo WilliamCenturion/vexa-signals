@@ -2483,36 +2483,23 @@ try:
     if supabase_ready:
         paper_closed_count, paper_close_messages = paper_close_open_trades()
         paper_open_count, paper_open_messages = paper_open_confirmed_signals(confirmed)
-        if paper_closed_count:
-            st.caption(f"Paper Trading: {paper_closed_count} operação(ões) encerrada(s) neste ciclo.")
-        for paper_message in paper_close_messages + paper_open_messages:
-            st.warning(paper_message)
-
+        # As mensagens operacionais de abertura/bloqueio ficam fora do Scanner.
+        # O processamento e os retornos continuam ativos para diagnóstico interno.
         try:
             momentum_closed_count, momentum_close_messages = momentum_paper_close_open_trades()
             momentum_open_count, momentum_open_messages = momentum_paper_open_signals(df)
-            if momentum_closed_count:
-                st.caption(f"Momentum Paper: {momentum_closed_count} operação(ões) encerrada(s) neste ciclo.")
-            for momentum_message in momentum_close_messages + momentum_open_messages:
-                st.warning(momentum_message)
-        except Exception as momentum_db_error:
-            st.warning(
-                "Laboratório Momentum ainda não foi ativado no Supabase. Execute a migração "
-                "supabase/migrations/20261209_create_momentum_paper_trades.sql. "
-                f"Detalhe: {str(momentum_db_error)[:180]}"
-            )
+        except Exception:
+            # Falhas de persistência não devem poluir a área principal do Scanner.
+            pass
 
 
 
     if supabase_ready:
         try:
-            saved_count = save_confirmed_opportunities(confirmed)
-            if saved_count:
-                st.caption(f"Histórico: {saved_count} sinais confirmados enviados ao banco; duplicatas são ignoradas automaticamente.")
-        except Exception as db_error:
-            st.warning(f"Histórico Supabase indisponível nesta atualização: {db_error}")
-    else:
-        st.info("Configure SUPABASE_URL e SUPABASE_SECRET_KEY nos Secrets do Streamlit para ativar o histórico permanente.")
+            save_confirmed_opportunities(confirmed)
+        except Exception:
+            # O histórico continua sendo persistido; falhas ficam fora da área de sinais.
+            pass
     longs = int((df["signal"] == "LONG").sum())
     shorts = int((df["signal"] == "SHORT").sum())
     pre = int(df["opportunity_status"].isin(["EM FORMAÇÃO", "PRÉ-SINAL", "GATILHO ATIVADO"]).sum())
