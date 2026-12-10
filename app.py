@@ -463,7 +463,8 @@ def supabase_request(method, endpoint, params=None, payload=None, prefer=None):
         "apikey": key,
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
-    }    if prefer:
+    }
+    if prefer:
         headers["Prefer"] = prefer
 
     response = requests.request(
@@ -907,7 +908,8 @@ def paper_close_open_trades():
                 gross_total = partial_gross + gross_remaining
                 total_fees = partial_fees + fees
                 net_total = partial_pnl + gross_remaining - fees
-                supabase_request(                    "PATCH", "paper_trades",
+                supabase_request(
+                    "PATCH", "paper_trades",
                     params={"id": f"eq.{trade['id']}", "status": "eq.OPEN"},
                     payload={
                         "status": "CLOSED",
