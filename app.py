@@ -856,9 +856,9 @@ def momentum_paper_open_signals(frame):
 def momentum_get_management_candles(exchange, symbol, entry_candle_timestamp):
     if exchange != "Hyperliquid":
         raise ValueError("Exchange não suportada no Momentum Paper.")
-    interval_ms = 5 * 60 * 1000
+    candle_interval_ms = 5 * 60 * 1000
     now_ms = int(time.time() * 1000)
-    start_ms = int(entry_candle_timestamp) + interval_ms
+    start_ms = int(entry_candle_timestamp) + candle_interval_ms
     if start_ms >= now_ms:
         return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume"])
     response = requests.post(
