@@ -27,7 +27,6 @@ alter table public.paper_trades
     add column if not exists partial_pnl_usdc numeric(20,8) not null default 0,
     add column if not exists partial_gross_pnl_usdc numeric(20,8) not null default 0,
     add column if not exists partial_fees_usdc numeric(20,8) not null default 0,
-    add column if not exists tp1_candle_timestamp bigint,
     add column if not exists funding_usdc numeric(20,8) not null default 0,
     add column if not exists strategy text not null default 'STRUCTURE_BREAKOUT',
     add column if not exists margin_currency text not null default 'USDC';
