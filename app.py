@@ -2359,7 +2359,7 @@ def analyze_market(market):
                 })
 
     if signal == "AGUARDAR" and early["early_signal_status"] in ("PRÉ-SINAL", "GATILHO ATIVADO"):
-        opportunity = "PRÉ-SINAL"
+        opportunity = early["early_signal_status"]
         setup_type = early["early_signal_setup"]
         direction_score = max(direction_score, early["early_signal_score"])
 
