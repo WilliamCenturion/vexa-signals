@@ -811,6 +811,8 @@ def paper_close_open_trades():
 
             tp1_hit = bool(trade.get("tp1_hit", False))
             partial_pnl = float(trade.get("partial_pnl_usdc") or 0)
+            partial_gross = float(trade.get("partial_gross_pnl_usdc") or 0)
+            partial_fees = float(trade.get("partial_fees_usdc") or 0)
             tp1_ts = trade.get("tp1_candle_timestamp")
             current_stop = float(trade["stop_loss"])
             if not tp1_hit:
@@ -841,6 +843,8 @@ def paper_close_open_trades():
                     entry_fee_partial = entry*partial_qty*PAPER_FEE_RATE
                     exit_fee_partial = tp1*partial_qty*PAPER_FEE_RATE
                     partial_pnl += gross_partial-entry_fee_partial-exit_fee_partial
+                    partial_gross += gross_partial
+                    partial_fees += entry_fee_partial + exit_fee_partial
                     current_stop = (
                         max(current_stop, entry*(1+PAPER_FEE_RATE)/(1-PAPER_FEE_RATE))
                         if direction == "LONG"
@@ -852,6 +856,8 @@ def paper_close_open_trades():
                         "tp1_candle_timestamp": int(candle["timestamp"]),
                         "remaining_quantity": remaining_qty,
                         "partial_pnl_usdc": partial_pnl,
+                        "partial_gross_pnl_usdc": partial_gross,
+                        "partial_fees_usdc": partial_fees,
                         "stop_loss": current_stop,
                     }
                     # TP1 is processed once; subsequent candles manage the runner.
@@ -876,10 +882,9 @@ def paper_close_open_trades():
                 remaining_entry_fee = entry*remaining_qty*PAPER_FEE_RATE
                 remaining_exit_fee = exit_price*remaining_qty*PAPER_FEE_RATE
                 fees = remaining_entry_fee + remaining_exit_fee
-                gross_total = gross_remaining
+                gross_total = partial_gross + gross_remaining
+                total_fees = partial_fees + fees
                 net_total = partial_pnl + gross_remaining - fees
-                # Include partial realized P&L and fees in the final aggregate.
-                partial_gross_estimate = partial_pnl
                 supabase_request(
                     "PATCH", "paper_trades",
                     params={"id": f"eq.{trade['id']}", "status": "eq.OPEN"},
@@ -890,7 +895,7 @@ def paper_close_open_trades():
                         "exit_reason": exit_reason,
                         "closed_at": brasilia_now().tz_convert("UTC").isoformat(),
                         "gross_pnl": gross_total + (partial_pnl if tp1_hit else 0),
-                        "fees_usdc": fees,
+                        "fees_usdc": total_fees,
                         "net_pnl": net_total,
                         "remaining_quantity": 0,
                     },
