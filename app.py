@@ -287,7 +287,7 @@ def get_chart_candles(exchange, symbol, chart_timeframe="15m", anchor_ms=None,
 
 def render_candlestick_chart(candles, title, entry=None, stop_loss=None,
                              take_profit=None, signal_timestamp=None,
-                             height=560):
+                             height=560, take_profit_1=None):
     if candles.empty:
         st.info("Não há candles disponíveis para este gráfico.")
         return
@@ -345,7 +345,8 @@ def render_candlestick_chart(candles, title, entry=None, stop_loss=None,
     levels = [
         (entry, "Entrada", "#F5C518"),
         (stop_loss, "Stop", "#E05252"),
-        (take_profit, "Alvo", "#16A36A"),
+        (take_profit_1, "TP1", "#7dd3fc"),
+        (take_profit, "TP2", "#16A36A"),
     ]
     for value, label, color in levels:
         if value is not None and pd.notna(value):
@@ -1571,6 +1572,7 @@ try:
                                 entry=opportunity["entry"],
                                 stop_loss=opportunity["stop_loss"],
                                 take_profit=opportunity["take_profit"],
+                                take_profit_1=opportunity["take_profit_1"],
                                 signal_timestamp=opportunity["candle_timestamp"],
                                 height=360,
                             )
@@ -1645,6 +1647,7 @@ try:
                                     entry=selected_history["entry"],
                                     stop_loss=selected_history["stop_loss"],
                                     take_profit=selected_history["take_profit"],
+                                    take_profit_1=selected_history["take_profit_1"],
                                     signal_timestamp=selected_history["candle_timestamp"],
                                     height=360,
                                 )
