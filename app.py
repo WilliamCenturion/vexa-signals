@@ -274,7 +274,7 @@ def get_chart_candles(exchange, symbol, chart_timeframe="15m", anchor_ms=None,
         .reset_index(drop=True)
     )
     # Do not plot the still-forming candle.
-    current_open = (now_ms // candle_interval_ms) * candle_interval_ms
+    current_open = (now_ms // interval_ms) * interval_ms
     candles = candles[candles["timestamp"] < current_open].copy()
     if anchor_ms is not None:
         candles = candles[
