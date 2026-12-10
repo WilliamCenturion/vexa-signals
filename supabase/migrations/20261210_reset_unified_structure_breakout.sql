@@ -4,7 +4,6 @@
 begin;
 
 truncate table
-    public.paper_momentum_trades,
     public.paper_trades,
     public.opportunities
 restart identity cascade;
@@ -12,11 +11,33 @@ restart identity cascade;
 drop table if exists public.paper_momentum_trades;
 
 -- Paper Trading becomes a single USDC-denominated ledger.
-alter table public.paper_trades
-    rename column notional_usdt to notional_usdc;
+-- Rename legacy fields only when they exist; then guarantee the USDC fields.
+do $vexa$
+begin
+    if exists (
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'paper_trades' and column_name = 'notional_usdt'
+    ) and not exists (
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'paper_trades' and column_name = 'notional_usdc'
+    ) then
+        alter table public.paper_trades rename column notional_usdt to notional_usdc;
+    end if;
+
+    if exists (
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'paper_trades' and column_name = 'fees_usdt'
+    ) and not exists (
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'paper_trades' and column_name = 'fees_usdc'
+    ) then
+        alter table public.paper_trades rename column fees_usdt to fees_usdc;
+    end if;
+end $vexa$;
 
 alter table public.paper_trades
-    rename column fees_usdt to fees_usdc;
+    add column if not exists notional_usdc numeric(30,12),
+    add column if not exists fees_usdc numeric(20,8) not null default 0;
 
 alter table public.paper_trades
     add column if not exists take_profit_1 numeric(30,12),
