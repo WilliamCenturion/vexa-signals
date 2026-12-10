@@ -2833,6 +2833,23 @@ try:
                             )
     
         confirmed_momentum = df[df["momentum_status"] == "CONFIRMADO"].copy()
+
+        def momentum_card_price(value):
+            try:
+                price = float(value)
+            except (TypeError, ValueError):
+                return "—"
+            if not np.isfinite(price):
+                return "—"
+            absolute = abs(price)
+            decimals = (
+                2 if absolute >= 100 else
+                4 if absolute >= 1 else
+                6 if absolute >= 0.01 else
+                8 if absolute >= 0.0001 else 10
+            )
+            return f"{price:,.{decimals}f}"
+
         with st.expander("⚡ VEXA MOMENTUM", expanded=True):
             if confirmed_momentum.empty:
                 st.info("Nenhuma entrada Momentum confirmada neste momento.")
@@ -2842,9 +2859,9 @@ try:
                     direction = str(momentum_row.get("momentum_direction", "")).upper()
                     side_color = "#4ade80" if direction == "LONG" else "#f87171"
                     side_label = "COMPRA · LONG" if direction == "LONG" else "VENDA · SHORT"
-                    entry_value = format_price(momentum_row.get("momentum_entry"))
-                    stop_value = format_price(momentum_row.get("momentum_stop_loss"))
-                    target_value = format_price(momentum_row.get("momentum_take_profit"))
+                    entry_value = momentum_card_price(momentum_row.get("momentum_entry"))
+                    stop_value = momentum_card_price(momentum_row.get("momentum_stop_loss"))
+                    target_value = momentum_card_price(momentum_row.get("momentum_take_profit"))
                     symbol_value = str(momentum_row.get("symbol", "—"))
                     with card_columns[index % 2]:
                         st.markdown(
