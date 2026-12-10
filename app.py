@@ -1815,10 +1815,8 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m, t
     target = entry + 1.30 * risk_distance if direction == "LONG" else entry - 1.30 * risk_distance
     target_valid = target > 0 and np.isfinite(target)
     blockers = []
-    if opposite_macro:
-        blockers.append("4H e 1H fortemente contrários")
-    if not not_chasing:
-        blockers.append("Preço esticado no candle 5M")
+    # Contexto macro, extensão, DI, RSI, ADX e RVOL entram no score/diagnóstico;
+    # não bloqueiam sozinhos uma entrada com gatilho e níveis válidos.
     if not (0.20 <= risk_atr <= 3.50):
         blockers.append("Stop 5M fora da faixa de 0,20 a 3,50 ATR")
     if not stop_side_ok or not target_valid:
@@ -2085,19 +2083,19 @@ def analyze_market(market):
         opposite_obstacle = "suporte"
 
     diagnostic_checks = [
-        ("Confluência macro 4H + 1H", macro_aligned, "obrigatório"),
+        ("Confluência macro 4H + 1H", macro_aligned, "contexto"),
         ("Tendência 15M alinhada", trend_15m_aligned, "contexto"),
-        ("Retração nas EMAs", pullback_ok, "obrigatório"),
-        ("Fechamento do candle a favor", candle_ok, "obrigatório"),
-        ("ADX >= 15", bool(trend_strength), "obrigatório"),
-        ("DI na direção do sinal", directional_ok, "obrigatório"),
-        ("Preço sem extensão excessiva", bool(not_chasing), "obrigatório"),
+        ("Retração nas EMAs", pullback_ok, "contexto"),
+        ("Fechamento do candle a favor", candle_ok, "contexto"),
+        ("ADX >= 15", bool(trend_strength), "pontuação"),
+        ("DI na direção do sinal", directional_ok, "pontuação"),
+        ("Preço sem extensão excessiva", bool(not_chasing), "contexto"),
         ("RSI na faixa de momentum", momentum_ok, "pontuação"),
         ("RVOL >= 0,75x", bool(volume_ok), "pontuação"),
         ("Score >= 62", bool((score_long if diagnostic_direction == "LONG" else score_short) >= 62), "obrigatório"),
     ]
     if structure_room_ok is not None:
-        diagnostic_checks.append((f"Espaço até {opposite_obstacle}", structure_room_ok, "obrigatório"))
+        diagnostic_checks.append((f"Espaço até {opposite_obstacle}", structure_room_ok, "contexto"))
     if stop_distance_ok is not None:
         diagnostic_checks.append(("Stop estrutural entre 0,40 e 2,80 ATR", stop_distance_ok, "obrigatório"))
 
