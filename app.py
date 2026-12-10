@@ -1834,11 +1834,11 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m, t
     if not not_chasing:
         blockers.append("Preço esticado no candle 5M")
     if not (0.25 <= risk_atr <= 3.00):
-        blockers.append("Stop 5M fora da faixa de 0,35 a 2,80 ATR")
+        blockers.append("Stop 5M fora da faixa de 0,25 a 3,00 ATR")
     if not stop_side_ok or not target_valid:
         blockers.append("Níveis de stop/alvo inválidos")
     if signal_score < 50:
-        blockers.append("Confluência abaixo do score mínimo 58")
+        blockers.append("Confluência abaixo do score mínimo 50")
     if not directional and not (direction == "LONG" and rsi5 >= 54) and not (direction == "SHORT" and rsi5 <= 46):
         blockers.append("Fluxo DI ainda não confirmou a direção")
 
@@ -2117,17 +2117,17 @@ def analyze_market(market):
         ("Tendência 15M alinhada", trend_15m_aligned, "contexto"),
         ("Retração nas EMAs", pullback_ok, "obrigatório"),
         ("Fechamento do candle a favor", candle_ok, "obrigatório"),
-        ("ADX >= 18", bool(trend_strength), "obrigatório"),
+        ("ADX >= 15", bool(trend_strength), "obrigatório"),
         ("DI na direção do sinal", directional_ok, "obrigatório"),
         ("Preço sem extensão excessiva", bool(not_chasing), "obrigatório"),
         ("RSI na faixa de momentum", momentum_ok, "pontuação"),
         ("RVOL >= 0,75x", bool(volume_ok), "pontuação"),
-        ("Score >= 75", bool((score_long if diagnostic_direction == "LONG" else score_short) >= 75), "obrigatório"),
+        ("Score >= 62", bool((score_long if diagnostic_direction == "LONG" else score_short) >= 62), "obrigatório"),
     ]
     if structure_room_ok is not None:
         diagnostic_checks.append((f"Espaço até {opposite_obstacle}", structure_room_ok, "obrigatório"))
     if stop_distance_ok is not None:
-        diagnostic_checks.append(("Stop estrutural entre 0,60 e 2,20 ATR", stop_distance_ok, "obrigatório"))
+        diagnostic_checks.append(("Stop estrutural entre 0,40 e 2,80 ATR", stop_distance_ok, "obrigatório"))
 
     diagnostic_blockers = [
         name for name, passed, requirement in diagnostic_checks
