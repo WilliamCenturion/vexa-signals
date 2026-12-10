@@ -2342,7 +2342,7 @@ try:
     df = df.sort_values(["opportunity_status", "signal_score"],
                         ascending=[True, False])
     # Explicit priority order for stable ranking.
-    order = {"CONFIRMADO": 0, "EM FORMAÇÃO": 1, "SEM SINAL": 2}
+    order = {"CONFIRMADO": 0, "PRÉ-SINAL": 1, "EM FORMAÇÃO": 2, "SEM SINAL": 3}
     df["_priority"] = df["opportunity_status"].map(order).fillna(3)
     df = df.sort_values(["_priority", "signal_score"], ascending=[True, False]).drop(columns="_priority")
 
@@ -2446,7 +2446,7 @@ try:
         c1.metric("MERCADOS ANALISADOS", len(df))
         c2.metric("LONG", longs)
         c3.metric("SHORT", shorts)
-        c4.metric("EM FORMAÇÃO", pre)
+        c4.metric("PRÉ / FORMAÇÃO", pre)
         c5.metric("FALHAS", len(errors))
 
         with st.expander("🔎 DIAGNÓSTICO DOS SINAIS", expanded=False):
