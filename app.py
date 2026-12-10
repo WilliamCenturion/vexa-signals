@@ -487,8 +487,8 @@ def save_confirmed_opportunities(frame):
             "exchange": row["exchange"],
             "symbol": row["symbol"],
             "direction": row["signal"],
-            "timeframe": str(row.get("paper_timeframe") or TIMEFRAME),
-            "candle_timestamp": int(row.get("paper_candle_timestamp") or row["candle_timestamp"]),
+            "timeframe": TIMEFRAME,
+            "candle_timestamp": int(row["candle_timestamp"]),
             "entry": db_value(row["entry"]),
             "stop_loss": db_value(row["stop_loss"]),
             "take_profit": db_value(row["take_profit"]),
@@ -629,8 +629,6 @@ def paper_open_confirmed_signals(confirmed_frame):
         stop = float(row["stop_loss"])
         target = float(row["take_profit"])
         direction = row["signal"]
-        trade_timeframe = str(row.get("paper_timeframe") or TIMEFRAME)
-        trade_candle_timestamp = int(row.get("paper_candle_timestamp") or row["candle_timestamp"])
         distance = abs(entry - stop)
 
         if not all(np.isfinite(v) and v > 0 for v in (entry, stop, target)) or distance <= 0:
@@ -668,14 +666,11 @@ def paper_open_confirmed_signals(confirmed_frame):
         payload = {
             "exchange": row["exchange"],
             "symbol": row["symbol"],
-            "timeframe": trade_timeframe,
+            "timeframe": TIMEFRAME,
             "direction": direction,
             "status": "OPEN",
-            "candle_timestamp": trade_candle_timestamp,
-            "opened_at": pd.to_datetime(
-                trade_candle_timestamp + (5 if trade_timeframe == "5m" else 15) * 60 * 1000,
-                unit="ms", utc=True
-            ).isoformat(),
+            "candle_timestamp": int(row["candle_timestamp"]),
+            "opened_at": pd.to_datetime(int(row["candle_timestamp"]), unit="ms", utc=True).isoformat(),
             "entry_price": entry,
             "stop_loss": stop,
             "take_profit": target,
@@ -703,9 +698,9 @@ def paper_open_confirmed_signals(confirmed_frame):
                     "select": "id,status",
                     "exchange": f"eq.{row['exchange']}",
                     "symbol": f"eq.{row['symbol']}",
-                    "timeframe": f"eq.{trade_timeframe}",
+                    "timeframe": f"eq.{TIMEFRAME}",
                     "direction": f"eq.{direction}",
-                    "candle_timestamp": f"eq.{trade_candle_timestamp}",
+                    "candle_timestamp": f"eq.{int(row['candle_timestamp'])}",
                     "limit": "1",
                 },
             ).json()
@@ -716,9 +711,9 @@ def paper_open_confirmed_signals(confirmed_frame):
                     and (
                         (existing["exchange"] == row["exchange"])
                         & (existing["symbol"] == row["symbol"])
-                        & (existing["timeframe"] == trade_timeframe)
+                        & (existing["timeframe"] == TIMEFRAME)
                         & (existing["direction"] == direction)
-                        & (pd.to_numeric(existing["candle_timestamp"], errors="coerce") == trade_candle_timestamp)
+                        & (pd.to_numeric(existing["candle_timestamp"], errors="coerce") == int(row["candle_timestamp"]))
                     ).any()
                 )
                 if not already_present and check[0].get("status") == "OPEN":
@@ -856,9 +851,9 @@ def momentum_paper_open_signals(frame):
 def momentum_get_management_candles(exchange, symbol, entry_candle_timestamp):
     if exchange != "Hyperliquid":
         raise ValueError("Exchange não suportada no Momentum Paper.")
-    candle_interval_ms = 5 * 60 * 1000
+    interval_ms = 5 * 60 * 1000
     now_ms = int(time.time() * 1000)
-    start_ms = int(entry_candle_timestamp) + candle_interval_ms
+    start_ms = int(entry_candle_timestamp) + interval_ms
     if start_ms >= now_ms:
         return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume"])
     response = requests.post(
@@ -877,7 +872,7 @@ def momentum_get_management_candles(exchange, symbol, entry_candle_timestamp):
     if candles.empty:
         return candles
     candles = candles.drop_duplicates("timestamp").sort_values("timestamp").reset_index(drop=True)
-    current_open = (now_ms // candle_interval_ms) * candle_interval_ms
+    current_open = (now_ms // interval_ms) * interval_ms
     return candles[candles["timestamp"] < current_open].copy()
 
 
@@ -1036,19 +1031,18 @@ def render_momentum_paper_dashboard():
     st.caption("Amostra experimental: não comparar com o motor Pullback até haver volume suficiente de operações encerradas.")
 
 
-def get_paper_management_candles(exchange, symbol, signal_candle_timestamp, timeframe=TIMEFRAME):
+def get_paper_management_candles(exchange, symbol, signal_candle_timestamp):
     """
-    Busca candles fechados posteriores à entrada, respeitando o timeframe salvo
-    (5m para confirmação tática; 15m para Pullback tradicional).
+    Busca candles fechados de 5m após o candle de sinal de 15m.
+    Separado do timeframe do Scanner para proteger posições com mais granularidade.
     """
     if exchange != "Hyperliquid":
         raise ValueError("Exchange não suportada no gerenciamento Paper Trading.")
-    signal_interval_ms = {"5m": 5 * 60 * 1000, "15m": 15 * 60 * 1000}.get(str(timeframe))
-    if signal_interval_ms is None:
-        raise ValueError(f"Timeframe Paper não suportado: {timeframe}")
-    candle_interval_ms = 5 * 60 * 1000
+
+    interval_ms = 5 * 60 * 1000
+    scanner_interval_ms = 15 * 60 * 1000
     now_ms = int(time.time() * 1000)
-    start_ms = int(signal_candle_timestamp) + signal_interval_ms
+    start_ms = int(signal_candle_timestamp) + scanner_interval_ms
 
     if start_ms >= now_ms:
         return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume"])
@@ -1084,7 +1078,7 @@ def get_paper_management_candles(exchange, symbol, signal_candle_timestamp, time
         .sort_values("timestamp")
         .reset_index(drop=True)
     )
-    current_open = (now_ms // candle_interval_ms) * candle_interval_ms
+    current_open = (now_ms // interval_ms) * interval_ms
     return candles[candles["timestamp"] < current_open].copy()
 
 
@@ -1107,10 +1101,8 @@ def paper_close_open_trades():
     messages = []
     for trade in opened.to_dict("records"):
         try:
-            trade_timeframe = str(trade.get("timeframe") or TIMEFRAME)
             candles = get_paper_management_candles(
-                trade["exchange"], trade["symbol"],
-                int(trade["candle_timestamp"]), trade_timeframe
+                trade["exchange"], trade["symbol"], int(trade["candle_timestamp"])
             )
 
             entry = float(trade["entry_price"])
@@ -1462,7 +1454,7 @@ def render_paper_trading_dashboard():
                 with filter_col2:
                     selected_timeframe = st.selectbox(
                         "Timeframe para análise", timeframes,
-                        index=0,
+                        index=timeframes.index("15m") if "15m" in timeframes else 0,
                         key="analytics_timeframe_filter",
                     )
 
@@ -2371,97 +2363,79 @@ def analyze_market(market):
         setup_type = early["early_signal_setup"]
         direction_score = max(direction_score, early["early_signal_score"])
 
-    # Confirmação tática unificada: rejeição 5M fechada já pode ser operacional
-    # quando contexto, stop, alvo e distância de risco são válidos.
-    # Continuação estrutural só entra quando o rompimento foi efetivamente ativado.
-    paper_timeframe = TIMEFRAME
-    paper_candle_timestamp = int(last["timestamp"])
-    tactical_signal = "—"
-    tactical_entry = tactical_stop = tactical_target = np.nan
-    tactical_score = 0
-    tactical_reason = ""
-
+    # Níveis operacionais do pré-sinal: apenas planejamento visual.
+    # O status permanece PRÉ-SINAL/GATILHO ATIVADO e não alimenta o Paper Trading.
+    early.update({
+        "early_signal_entry": np.nan,
+        "early_signal_stop_loss": np.nan,
+        "early_signal_take_profit": np.nan,
+        "early_signal_risk_reward": np.nan,
+        "early_signal_entry_type": "—",
+        "early_signal_plan_status": "SEM PLANO",
+    })
     early_direction = str(early.get("early_signal_direction", "—"))
-    early_setup = str(early.get("early_signal_setup", ""))
     early_status = str(early.get("early_signal_status", ""))
-    tactical_candidate = (
-        early_status == "PRÉ-SINAL" and early_setup.startswith("REJEIÇÃO EMA 9/21")
-    ) or early_status == "GATILHO ATIVADO"
-    tactical_macro_aligned = (
-        (early_direction == "SHORT" and (
-            (bear_4h and not bull_1h) or (bear_1h and not bull_4h)
-        ))
-        or (early_direction == "LONG" and (
-            (bull_4h and not bear_1h) or (bull_1h and not bear_4h)
-        ))
-    )
+    early_trigger = float(early.get("early_signal_trigger", np.nan))
+    early_stop = float(early.get("early_signal_invalidation", np.nan))
+    early_atr = float(e5["atr"]) if len(trigger_5m) >= 205 else np.nan
 
     if (
-        tactical_candidate and tactical_macro_aligned
-        and len(trigger_5m) >= 205 and early_direction in ("LONG", "SHORT")
+        early_status in ("PRÉ-SINAL", "GATILHO ATIVADO")
+        and early_direction in ("LONG", "SHORT")
+        and np.isfinite(early_trigger) and np.isfinite(early_stop)
+        and np.isfinite(early_atr) and early_atr > 0
     ):
-        tactical_candle = trigger_5m.iloc[-1]
-        tactical_entry = float(tactical_candle["close"])
-        tactical_atr = float(tactical_candle["atr"])
-        tactical_stop = float(early.get("early_signal_invalidation", np.nan))
-        tactical_score = int(early.get("early_signal_score", 0))
-        tactical_risk = (
-            tactical_stop - tactical_entry if early_direction == "SHORT"
-            else tactical_entry - tactical_stop
-        )
-        tactical_risk_atr = tactical_risk / tactical_atr if tactical_atr > 0 else np.inf
-
-        # Alvo 1.3R, limitado por suporte/resistência 15M quando existir.
-        tactical_target_distance = 1.30 * tactical_risk
-        if early_direction == "SHORT" and np.isfinite(nearest_support):
-            available_room = tactical_entry - nearest_support - 0.10 * tactical_atr
-            tactical_target_distance = min(tactical_target_distance, available_room)
-        elif early_direction == "LONG" and np.isfinite(nearest_resistance):
-            available_room = nearest_resistance - tactical_entry - 0.10 * tactical_atr
-            tactical_target_distance = min(tactical_target_distance, available_room)
-
-        tactical_valid = (
-            np.isfinite(tactical_entry) and np.isfinite(tactical_stop)
-            and np.isfinite(tactical_risk_atr)
-            and 0.35 <= tactical_risk_atr <= 2.00
-            and tactical_target_distance >= 0.85 * tactical_risk
-            and tactical_score >= 55
-            and tactical_entry > 0 and tactical_risk > 0
-        )
-        if tactical_valid:
-            tactical_signal = early_direction
-            tactical_target = (
-                tactical_entry - tactical_target_distance
-                if early_direction == "SHORT"
-                else tactical_entry + tactical_target_distance
-            )
-            paper_timeframe = "5m"
-            paper_candle_timestamp = int(tactical_candle["timestamp"])
-            tactical_reason = (
-                "Rejeição 5M fechada validada pelo contexto macro."
-                if early_status == "PRÉ-SINAL"
-                else "Rompimento estrutural 5M ativado e alinhado ao contexto macro."
-            )
-
-    # Sinal tático alimenta o Paper Trading principal. Pullback 15M confirmado
-    # mantém prioridade; ambos compartilham a mesma conta e o mesmo histórico.
-    signal_source = "PULLBACK_15M" if signal in ("LONG", "SHORT") else "—"
-    if signal not in ("LONG", "SHORT") and tactical_signal in ("LONG", "SHORT"):
-        signal = tactical_signal
-        entry = tactical_entry
-        sl = tactical_stop
-        tp = tactical_target
-        opportunity = "CONFIRMADO TÁTICO"
-        setup_type = f"{early_setup} · CONFIRMAÇÃO TÁTICA 5M"
-        direction_score = tactical_score
-        if tactical_signal == "LONG":
-            score_long = tactical_score
+        # Antes do rompimento, entrada no nível-gatilho; depois dele,
+        # usa o fechamento 5M para não sugerir ordem atrasada.
+        if early_status == "GATILHO ATIVADO":
+            plan_entry = float(e5["close"])
+            plan_entry_type = "MERCADO · GATILHO ATIVADO"
         else:
-            score_short = tactical_score
-        signal_source = "TACTICAL_5M"
-    elif signal in ("LONG", "SHORT"):
-        paper_timeframe = TIMEFRAME
-        paper_candle_timestamp = int(last["timestamp"])
+            plan_entry = early_trigger
+            plan_entry_type = "ORDEM STOP · NÍVEL-GATILHO"
+
+        plan_risk = (
+            early_stop - plan_entry if early_direction == "SHORT"
+            else plan_entry - early_stop
+        )
+        plan_risk_atr = plan_risk / early_atr if early_atr > 0 else np.inf
+
+        if np.isfinite(plan_risk) and plan_risk > 0 and 0.20 <= plan_risk_atr <= 2.50:
+            plan_target_distance = 1.5 * plan_risk
+            plan_obstacle = nearest_support if early_direction == "SHORT" else nearest_resistance
+            if np.isfinite(plan_obstacle):
+                available_room = (
+                    plan_entry - plan_obstacle - 0.10 * early_atr
+                    if early_direction == "SHORT"
+                    else plan_obstacle - plan_entry - 0.10 * early_atr
+                )
+                plan_target_distance = min(plan_target_distance, available_room)
+
+            if plan_target_distance >= 0.85 * plan_risk:
+                plan_target = (
+                    plan_entry - plan_target_distance
+                    if early_direction == "SHORT"
+                    else plan_entry + plan_target_distance
+                )
+                early.update({
+                    "early_signal_entry": plan_entry,
+                    "early_signal_stop_loss": early_stop,
+                    "early_signal_take_profit": plan_target,
+                    "early_signal_risk_reward": plan_target_distance / plan_risk,
+                    "early_signal_entry_type": plan_entry_type,
+                    "early_signal_plan_status": "PLANO VÁLIDO",
+                })
+                if early_status == "GATILHO ATIVADO":
+                    early["early_signal_reason"] = (
+                        "Gatilho estrutural atravessado. Entrada calculada no último fechamento 5M; "
+                        "revalidar o preço atual antes de executar."
+                    )
+            else:
+                early["early_signal_plan_status"] = "ESPAÇO INSUFICIENTE ATÉ A ESTRUTURA"
+        else:
+            early["early_signal_plan_status"] = "RISCO DO STOP FORA DA FAIXA"
+
+
 
     return {
         **market,
@@ -2474,10 +2448,6 @@ def analyze_market(market):
         ),
         "diagnostic_blockers": "; ".join(diagnostic_blockers),
         "signal": signal,
-        "signal_source": signal_source,
-        "paper_timeframe": paper_timeframe,
-        "paper_candle_timestamp": paper_candle_timestamp,
-        "tactical_reason": tactical_reason,
         "opportunity_status": opportunity,
         "setup_type": setup_type,
         "signal_score": int(direction_score),
@@ -2534,7 +2504,7 @@ try:
     df = df.sort_values(["opportunity_status", "signal_score"],
                         ascending=[True, False])
     # Explicit priority order for stable ranking.
-    order = {"CONFIRMADO": 0, "CONFIRMADO TÁTICO": 1, "PRÉ-SINAL": 2, "GATILHO ATIVADO": 3, "EM FORMAÇÃO": 4, "SEM SINAL": 5}
+    order = {"CONFIRMADO": 0, "PRÉ-SINAL": 1, "GATILHO ATIVADO": 2, "EM FORMAÇÃO": 3, "SEM SINAL": 4}
     df["_priority"] = df["opportunity_status"].map(order).fillna(3)
     df = df.sort_values(["_priority", "signal_score"], ascending=[True, False]).drop(columns="_priority")
 
@@ -2693,10 +2663,9 @@ try:
             cards_view = view.copy()
             status_priority = {
                 "CONFIRMADO": 0,
-                "CONFIRMADO TÁTICO": 1,
-                "PRÉ-SINAL": 2,
-                "GATILHO ATIVADO": 3,
-                "EM FORMAÇÃO": 4,
+                "PRÉ-SINAL": 1,
+                "GATILHO ATIVADO": 2,
+                "EM FORMAÇÃO": 3,
                 "BLOQUEADO — ENTRADA ESTICADA": 3,
                 "SEM SINAL": 5,
             }
@@ -2753,7 +2722,7 @@ try:
                         else:
                             signal_color, signal_icon = "#d6b84a", "Ⅱ"
 
-                        if status in ("CONFIRMADO", "CONFIRMADO TÁTICO"):
+                        if status == "CONFIRMADO":
                             status_color, status_bg = "#86efac", "#123b2a"
                         elif "ESTICADA" in status:
                             status_color, status_bg = "#fca5a5", "#421d24"
@@ -2781,8 +2750,6 @@ try:
                                 unsafe_allow_html=True,
                             )
 
-                        if status == "CONFIRMADO TÁTICO":
-                            st.caption("Entrada operacional identificada em 5M · Paper Trading com gestão 5M.")
                         st.markdown(
                             f'<div style="display:inline-block;background:{status_bg};color:{status_color};'
                             f'padding:4px 7px;border-radius:5px;font-size:9px;font-weight:750;'
@@ -2836,9 +2803,9 @@ try:
 
                         if status in ("PRÉ-SINAL", "GATILHO ATIVADO"):
                             early_items = [
-                                ("NÍVEL ESTRUTURAL 5M", "early_signal_trigger", "#f5c518"),
-                                ("INVALIDAÇÃO", "early_signal_invalidation", "#f87171"),
-                                ("PREÇO ATUAL", "price", "#e5e7eb"),
+                                ("ENTRY", "early_signal_entry", "#f5c518"),
+                                ("STOP LOSS", "early_signal_stop_loss", "#f87171"),
+                                ("TAKE PROFIT", "early_signal_take_profit", "#4ade80"),
                             ]
                             early_html = (
                                 '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));'
@@ -2855,9 +2822,18 @@ try:
                                 + '</div>'
                             )
                             st.markdown(early_html, unsafe_allow_html=True)
+                            plan_status = str(row.get("early_signal_plan_status", "SEM PLANO"))
+                            rr_value = pd.to_numeric(pd.Series([row.get("early_signal_risk_reward")]), errors="coerce").iloc[0]
+                            if plan_status == "PLANO VÁLIDO" and pd.notna(rr_value):
+                                st.caption(
+                                    f'{row.get("early_signal_entry_type", "—")} · '
+                                    f'RISK / REWARD: 1:{rr_value:.2f}'
+                                )
+                            else:
+                                st.warning(f"Plano não validado: {plan_status}.")
                             st.caption(str(row.get("early_signal_reason", "Pré-sinal; aguardar gatilho.")))
                             if status == "GATILHO ATIVADO":
-                                st.warning("Gatilho atravessado — não perseguir preço sem reavaliar risco e distância do nível.")
+                                st.warning("Gatilho atravessado — entrada calculada no fechamento 5M; confira o preço antes de executar.")
 
                         # ENTRY, SL e TP aparecem apenas em oportunidades confirmadas.
                         if status == "CONFIRMADO" and signal in ("LONG", "SHORT"):
