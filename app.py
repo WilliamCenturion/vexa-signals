@@ -10,6 +10,7 @@ from streamlit_autorefresh import st_autorefresh
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from vexa_strategy import generate_signal, add_strategy_indicators, CONFIG as STRATEGY_CONFIG
+from market_data import fetch_exchange_universe, fetch_closed_ohlcv, resolve_market_symbol, exchange_status
 
 # Horário oficial de Brasília (UTC-3).
 BR_TZ = ZoneInfo("America/Sao_Paulo")
@@ -114,7 +115,8 @@ TIMEFRAME = "5m"  # gatilho único do Structure Breakout
 SCANNER_CONTEXT_TIMEFRAME = "1h"
 CONFIRMATION_TIMEFRAME = "1h"
 ENTRY_TIMEFRAME = "5m"
-MAX_MARKETS = 81
+MAX_MARKETS = 35
+market_source_errors = []
 MIN_VOLUME_USD = 10_000_000
 CANDLE_LIMIT = 500
 SL_ATR = 0.20
@@ -130,7 +132,7 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
-st.caption("HYPERLIQUID PERPETUALS | STRUCTURE BREAKOUT 1H + 5M | MARGIN USDC")
+st.caption("MULTI-EXCHANGE PERPETUALS | BREAKOUT + PULLBACK + MOMENTUM | USDT / USDC")
 st.markdown(
     """
     <div class="vexa-notice">
@@ -149,23 +151,29 @@ if "vexa_chart_tf_inline" not in st.session_state:
 
 
 @st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=90, show_spinner=False)
 def get_market_universe():
-    rows = []
+    """Build a multi-exchange universe of active linear perpetuals."""
+    global market_source_errors
+    rows, source_errors = [], []
 
-    # Hyperliquid perpetual markets
-    r = requests.post(BASE_HL, json={"type": "metaAndAssetCtxs"},
-                      headers=HEADERS, timeout=20)
-    r.raise_for_status()
-    payload = r.json()
-    meta, contexts = payload[0], payload[1]
+    # Hyperliquid remains the canonical paper-trading venue.
+    response = requests.post(
+        BASE_HL, json={"type": "metaAndAssetCtxs"},
+        headers=HEADERS, timeout=20
+    )
+    response.raise_for_status()
+    meta, contexts = response.json()[0], response.json()[1]
     for asset, ctx in zip(meta.get("universe", []), contexts):
         try:
             price = float(ctx.get("markPx") or 0)
             volume = float(ctx.get("dayNtlVlm") or 0)
-            if price > 0 and volume >= MIN_VOLUME_USD:
+            if price > 0 and volume >= STRATEGY_CONFIG.min_volume_24h_usd:
                 rows.append({
                     "exchange": "Hyperliquid",
                     "symbol": asset["name"],
+                    "market_symbol": asset["name"],
+                    "quote_currency": "USDC",
                     "price": price,
                     "volume_24h_usd": volume,
                     "funding_rate": float(ctx.get("funding") or 0),
@@ -173,66 +181,82 @@ def get_market_universe():
         except (ValueError, TypeError, KeyError):
             continue
 
+    # Additional public perpetual sources. Each venue fails independently.
+    for exchange_name in exchange_status():
+        venue_rows, error = fetch_exchange_universe(
+            exchange_name,
+            min_volume_usd=STRATEGY_CONFIG.min_volume_24h_usd,
+            max_markets=MAX_MARKETS,
+        )
+        rows.extend(venue_rows)
+        if error:
+            source_errors.append(error)
 
+    market_source_errors = source_errors
     frame = pd.DataFrame(rows)
     if frame.empty:
         return frame
-    return frame.sort_values("volume_24h_usd", ascending=False).head(MAX_MARKETS).reset_index(drop=True)
+    return (
+        frame.sort_values(["exchange", "volume_24h_usd"], ascending=[True, False])
+        .drop_duplicates(["exchange", "market_symbol"])
+        .reset_index(drop=True)
+    )
+
 
 def get_candles(market):
+    """Fetch closed scanner candles from the selected public exchange."""
     now = int(time.time() * 1000)
-    if market["exchange"] == "Hyperliquid":
-        scanner_interval_ms = {"5m": 5*60*1000, "15m": 15*60*1000, "1h": 60*60*1000, "4h": 4*60*60*1000, "1d": 24*60*60*1000}.get(TIMEFRAME, 15*60*1000)
-        start = now - CANDLE_LIMIT * scanner_interval_ms
+    exchange = market["exchange"]
+    market_symbol = market.get("market_symbol") or market["symbol"]
+    if exchange == "Hyperliquid":
+        interval_ms = {"5m": 300_000, "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000}[TIMEFRAME]
+        start = now - CANDLE_LIMIT * interval_ms
         r = requests.post(
             BASE_HL,
             json={"type": "candleSnapshot",
-                  "req": {"coin": market["symbol"], "interval": TIMEFRAME,
+                  "req": {"coin": market_symbol, "interval": TIMEFRAME,
                           "startTime": start, "endTime": now}},
             headers=HEADERS, timeout=20
         )
         r.raise_for_status()
         raw = r.json()
         df = pd.DataFrame([{
-            "timestamp": int(x["t"]),
-            "open": float(x["o"]), "high": float(x["h"]),
-            "low": float(x["l"]), "close": float(x["c"]),
-            "volume": float(x["v"])
+            "timestamp": int(x["t"]), "open": float(x["o"]),
+            "high": float(x["h"]), "low": float(x["l"]),
+            "close": float(x["c"]), "volume": float(x["v"])
         } for x in raw])
+        if not df.empty:
+            current_open = (now // interval_ms) * interval_ms
+            df = df[df["timestamp"] < current_open].copy()
     else:
-        raise ValueError("Exchange não suportada: a VEXA opera exclusivamente na Hyperliquid.")
-
+        interval_ms = {"5m": 300_000, "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000}[TIMEFRAME]
+        df = fetch_closed_ohlcv(
+            exchange, market_symbol, TIMEFRAME,
+            now - CANDLE_LIMIT * interval_ms, CANDLE_LIMIT
+        )
     if df.empty:
         raise ValueError("Sem candles retornados")
     df = df.drop_duplicates("timestamp").sort_values("timestamp").reset_index(drop=True)
-    # Exclude the currently forming scanner-timeframe candle.
-    scanner_interval_ms = {"5m": 5*60*1000, "15m": 15*60*1000, "1h": 60*60*1000, "4h": 4*60*60*1000, "1d": 24*60*60*1000}.get(TIMEFRAME, 15*60*1000)
-    current_open = (now // scanner_interval_ms) * scanner_interval_ms
-    df = df[df["timestamp"] < current_open].copy()
     if len(df) < 200:
         raise ValueError(f"Histórico insuficiente: {len(df)} candles fechados; mínimo 200")
     return df
 
+
 @st.cache_data(ttl=300, show_spinner=False)
 def get_chart_candles(exchange, symbol, chart_timeframe="15m", anchor_ms=None,
                       bars_before=None, bars_after=None):
-    """Fetch closed candles at the selected timeframe, preserving signal timestamp."""
+    """Fetch closed candles from the selected exchange, anchored to a signal if requested."""
     timeframe_ms = {
-        "5m": 5 * 60 * 1000,
-        "15m": 15 * 60 * 1000,
-        "1h": 60 * 60 * 1000,
-        "4h": 4 * 60 * 60 * 1000,
-        "1d": 24 * 60 * 60 * 1000,
+        "5m": 300_000, "15m": 900_000, "1h": 3_600_000,
+        "4h": 14_400_000, "1d": 86_400_000,
     }
     if chart_timeframe not in timeframe_ms:
         raise ValueError(f"Timeframe não suportado: {chart_timeframe}")
-
     interval_ms = timeframe_ms[chart_timeframe]
     default_before = {"5m": 144, "15m": 96, "1h": 72, "4h": 60, "1d": 45}
     default_after = {"5m": 48, "15m": 48, "1h": 36, "4h": 30, "1d": 20}
     bars_before = default_before[chart_timeframe] if bars_before is None else bars_before
     bars_after = default_after[chart_timeframe] if bars_after is None else bars_after
-
     now_ms = int(time.time() * 1000)
     if anchor_ms is None:
         end_ms = now_ms
@@ -241,48 +265,40 @@ def get_chart_candles(exchange, symbol, chart_timeframe="15m", anchor_ms=None,
         start_ms = max(0, int(anchor_ms) - bars_before * interval_ms)
         end_ms = min(now_ms, int(anchor_ms) + bars_after * interval_ms)
 
-    if exchange != "Hyperliquid":
-        raise ValueError("Exchange não suportada: a VEXA opera exclusivamente na Hyperliquid.")
-    request = {
-        "type": "candleSnapshot",
-        "req": {
-            "coin": symbol,
-            "interval": chart_timeframe,
-            "startTime": start_ms,
-            "endTime": end_ms,
-        },
-    }
-    response = requests.post(
-        BASE_HL, json=request, headers=HEADERS, timeout=20
-    )
-    response.raise_for_status()
-    raw = response.json()
-    rows = [{
-        "timestamp": int(item["t"]),
-        "open": float(item["o"]),
-        "high": float(item["h"]),
-        "low": float(item["l"]),
-        "close": float(item["c"]),
-        "volume": float(item["v"]),
-    } for item in raw]
-
-    candles = pd.DataFrame(rows)
+    if exchange == "Hyperliquid":
+        request = {
+            "type": "candleSnapshot",
+            "req": {"coin": symbol, "interval": chart_timeframe,
+                    "startTime": start_ms, "endTime": end_ms},
+        }
+        response = requests.post(BASE_HL, json=request, headers=HEADERS, timeout=20)
+        response.raise_for_status()
+        raw = response.json()
+        candles = pd.DataFrame([{
+            "timestamp": int(item["t"]), "open": float(item["o"]),
+            "high": float(item["h"]), "low": float(item["l"]),
+            "close": float(item["c"]), "volume": float(item["v"]),
+        } for item in raw])
+        if not candles.empty:
+            current_open = (now_ms // interval_ms) * interval_ms
+            candles = candles[candles["timestamp"] < current_open].copy()
+    else:
+        market_symbol = resolve_market_symbol(exchange, symbol)
+        candles = fetch_closed_ohlcv(
+            exchange, market_symbol, chart_timeframe, start_ms,
+            min(500, bars_before + bars_after + 10)
+        )
+        candles = candles[candles["timestamp"] <= end_ms].copy()
     if candles.empty:
         return candles
-    candles = (
-        candles.drop_duplicates("timestamp")
-        .sort_values("timestamp")
-        .reset_index(drop=True)
-    )
-    # Do not plot the still-forming candle.
-    current_open = (now_ms // interval_ms) * interval_ms
-    candles = candles[candles["timestamp"] < current_open].copy()
+    candles = candles.drop_duplicates("timestamp").sort_values("timestamp").reset_index(drop=True)
     if anchor_ms is not None:
         candles = candles[
-            (candles["timestamp"] >= start_ms)
-            & (candles["timestamp"] <= end_ms)
+            (candles["timestamp"] >= start_ms) & (candles["timestamp"] <= end_ms)
         ].copy()
     return candles
+
+
 
 
 def render_candlestick_chart(candles, title, entry=None, stop_loss=None,
@@ -478,11 +494,7 @@ def save_confirmed_opportunities(frame):
     if frame.empty:
         return 0
 
-    # Defesa adicional: somente sinais originados na Hyperliquid entram no histórico.
-    frame = frame[frame["exchange"] == "Hyperliquid"].copy()
-    if frame.empty:
-        return 0
-
+    # Persiste oportunidades de todas as corretoras; Paper Trading continua restrito à Hyperliquid.
     records = []
     for row in frame.to_dict("records"):
         records.append({
@@ -526,7 +538,6 @@ def load_opportunity_history(limit=200):
             "select": "id,detected_at,exchange,symbol,direction,timeframe,status,entry,stop_loss,take_profit,take_profit_1,take_profit_2,signal_score,rsi,adx,rvol,candle_timestamp",
             "order": "detected_at.desc",
             "limit": str(limit),
-            "exchange": "eq.Hyperliquid",
         },
     )
     return pd.DataFrame(response.json())
@@ -1319,23 +1330,28 @@ def render_paper_trading_dashboard():
     else:
         st.info("Aguardando os primeiros sinais LONG/SHORT confirmados para iniciar as simulações.")
 
-def get_recent_closed_candles(exchange, symbol, timeframe, bars):
-    """Carrega candles fechados para análise multi-timeframe."""
+def get_recent_closed_candles(exchange, market_symbol, timeframe, bars):
+    """Load fully closed candles from Hyperliquid or a CCXT-supported venue."""
+    interval_ms = {
+        "5m": 300_000, "15m": 900_000, "1h": 3_600_000,
+        "4h": 14_400_000, "1d": 86_400_000,
+    }[timeframe]
     now_ms = int(time.time() * 1000)
-    return get_chart_candles(
-        exchange, symbol, chart_timeframe=timeframe,
-        anchor_ms=now_ms, bars_before=bars, bars_after=0,
-    )
+    since_ms = now_ms - bars * interval_ms
+    if exchange == "Hyperliquid":
+        return get_chart_candles(
+            exchange, market_symbol, chart_timeframe=timeframe,
+            anchor_ms=now_ms, bars_before=bars, bars_after=0,
+        )
+    return fetch_closed_ohlcv(exchange, market_symbol, timeframe, since_ms, min(500, bars + 5))
 
 
 def analyze_market(market):
-    """Single VEXA Structure Breakout engine: 1H trend + closed 5M breakout."""
-    candles_1h = get_recent_closed_candles(
-        market["exchange"], market["symbol"], "1h", 260
-    )
-    candles_5m = get_recent_closed_candles(
-        market["exchange"], market["symbol"], "5m", 260
-    )
+    """Evaluate one perpetual market using the flexible multi-setup strategy."""
+    exchange = market["exchange"]
+    market_symbol = market.get("market_symbol") or market["symbol"]
+    candles_1h = get_recent_closed_candles(exchange, market_symbol, "1h", 260)
+    candles_5m = get_recent_closed_candles(exchange, market_symbol, "5m", 260)
     signal_data = generate_signal(
         symbol=market["symbol"],
         candles_1h=candles_1h,
@@ -1343,66 +1359,49 @@ def analyze_market(market):
         volume_24h_usd=float(market.get("volume_24h_usd", 0)),
         funding_rate=market.get("funding_rate"),
         cfg=STRATEGY_CONFIG,
+        exchange=exchange,
+        quote_currency=market.get("quote_currency", "USDC"),
     )
-
     candles_1h_ind = add_strategy_indicators(candles_1h, STRATEGY_CONFIG)
     candles_5m_ind = add_strategy_indicators(candles_5m, STRATEGY_CONFIG)
-    last_5m = candles_5m_ind.iloc[-1]
-    last_1h = candles_1h_ind.iloc[-1]
+    last_5m, last_1h = candles_5m_ind.iloc[-1], candles_1h_ind.iloc[-1]
     trend_1h = (
-        "ALTA" if float(last_1h["ema_50"]) > float(last_1h["ema_200"])
-        and float(last_1h["close"]) > float(last_1h["ema_50"])
-        else "BAIXA" if float(last_1h["ema_50"]) < float(last_1h["ema_200"])
-        and float(last_1h["close"]) < float(last_1h["ema_50"])
+        "ALTA" if float(last_1h["close"]) > float(last_1h["ema_fast"])
+        and float(last_1h["ema_fast"]) >= float(last_1h["ema_slow"])
+        else "BAIXA" if float(last_1h["close"]) < float(last_1h["ema_fast"])
+        and float(last_1h["ema_fast"]) <= float(last_1h["ema_slow"])
         else "LATERAL"
     )
-
     if signal_data:
         direction = signal_data["direction"]
-        entry = float(signal_data["preco_entrada"])
-        stop = float(signal_data["stop_loss"])
-        tp1 = float(signal_data["take_profit_1"])
-        tp2 = float(signal_data["take_profit_2"])
-        score = int(signal_data["score_confluencia"])
-        reason = signal_data["motivo_sinal"]
-        signal = direction
-        status = "CONFIRMADO"
+        entry, stop = float(signal_data["preco_entrada"]), float(signal_data["stop_loss"])
+        tp1, tp2 = float(signal_data["take_profit_1"]), float(signal_data["take_profit_2"])
+        score, reason = int(signal_data["score_confluencia"]), signal_data["motivo_sinal"]
+        signal, status = direction, "CONFIRMADO"
     else:
         entry = stop = tp1 = tp2 = np.nan
-        score = 0
-        reason = "Sem rompimento válido com tendência, volume e volatilidade confirmados."
-        signal = "AGUARDAR"
-        status = "SEM SINAL"
-
+        score, reason = 0, "Sem gatilho válido; consultar diagnóstico dos indicadores."
+        signal, status = "AGUARDAR", "SEM SINAL"
     return {
-        **market,
-        "signal": signal,
-        "opportunity_status": status,
-        "setup_type": "STRUCTURE BREAKOUT" if signal_data else "AGUARDAR",
-        "signal_score": score,
-        "score_long": score if signal == "LONG" else 0,
+        **market, "signal": signal, "opportunity_status": status,
+        "setup_type": signal_data["setup_type"] if signal_data else "AGUARDAR",
+        "signal_score": score, "score_long": score if signal == "LONG" else 0,
         "score_short": score if signal == "SHORT" else 0,
-        "entry": entry,
-        "stop_loss": stop,
-        "take_profit": tp2,
-        "take_profit_1": tp1,
-        "take_profit_2": tp2,
+        "entry": entry, "stop_loss": stop, "take_profit": tp2,
+        "take_profit_1": tp1, "take_profit_2": tp2,
         "atr": float(signal_data["atr"]) if signal_data else float(last_5m.get("atr", np.nan)),
-        "rsi": float(signal_data["rsi"]) if signal_data else np.nan,
+        "rsi": float(signal_data["rsi"]) if signal_data else float(last_5m.get("rsi", np.nan)),
         "adx": np.nan,
-        "rvol": float(signal_data["rvol"]) if signal_data else np.nan,
-        "context_4h": "—",
-        "context_1h": trend_1h,
-        "context_15m": "5M ROMPIMENTO" if signal_data else "AGUARDANDO",
-        "diagnostic_direction": "—",
-        "diagnostic_checks": reason,
-        "diagnostic_blockers": reason,
-        "risk_reward": "1:1 / 1:2" if signal_data else "—",
+        "rvol": float(signal_data["rvol"]) if signal_data else float(last_5m.get("rvol", np.nan)),
+        "context_4h": "—", "context_1h": trend_1h,
+        "context_15m": signal_data["setup_type"] if signal_data else "AGUARDANDO",
+        "diagnostic_direction": "—", "diagnostic_checks": reason,
+        "diagnostic_blockers": reason, "risk_reward": "1:1 / 1:2" if signal_data else "—",
         "candle_timestamp": int(signal_data["timestamp"]) if signal_data else int(last_5m["timestamp"]),
-        "strategy_reason": reason,
-        "strategy": "STRUCTURE_BREAKOUT",
-        "margin_currency": "USDC",
+        "strategy_reason": reason, "strategy": "FLEXIBLE_MULTI_SETUP",
+        "margin_currency": market.get("quote_currency", "USDC"),
     }
+
 
 
 
@@ -1416,7 +1415,13 @@ try:
         st.error("Nenhum mercado encontrado. Verifique as APIs.")
         st.stop()
 
-    st.caption(f"Mercados Hyperliquid na fila: {len(markets)} | Última consulta: {brasilia_now().strftime('%d/%m/%Y %H:%M:%S')} (Brasília)")
+    market_counts = markets.groupby("exchange")["symbol"].count().to_dict()
+    market_summary = " · ".join(f"{name}: {count}" for name, count in sorted(market_counts.items()))
+    st.caption(f"Mercados na fila: {len(markets)} ({market_summary}) | Última consulta: {brasilia_now().strftime('%d/%m/%Y %H:%M:%S')} (Brasília)")
+    if market_source_errors:
+        with st.expander(f"Fontes temporariamente indisponíveis ({len(market_source_errors)})"):
+            for source_error in market_source_errors:
+                st.warning(source_error)
     results, errors = [], []
     progress = st.progress(0, text="Analisando mercados...")
     with ThreadPoolExecutor(max_workers=5) as pool:
@@ -1519,7 +1524,7 @@ try:
         else:
             st.info("Nenhum ativo disponível para exibição no gráfico.")
 
-    view = df[(df["exchange"] == "Hyperliquid") & df["signal"].isin(["LONG", "SHORT"])].copy()
+    view = df[df["signal"].isin(["LONG", "SHORT"])].copy()
 
     with scanner_tab:
         st.markdown("### Entradas confirmadas")
@@ -1550,7 +1555,7 @@ try:
                         f'<div><div style="font-size:9px;color:#9ca3af;">STOP LOSS</div><div style="font-size:13px;font-weight:750;color:#f87171;">{price_text(row["stop_loss"])}</div></div>'
                         f'<div><div style="font-size:9px;color:#9ca3af;">TP1</div><div style="font-size:13px;font-weight:750;color:#4ade80;">{price_text(row["take_profit_1"])}</div></div>'
                         f'<div><div style="font-size:9px;color:#9ca3af;">TP2</div><div style="font-size:13px;font-weight:750;color:#4ade80;">{price_text(row["take_profit_2"])}</div></div>'
-                        f'</div><div style="font-size:10px;color:#9ca3af;margin-top:10px;">Score {int(row["signal_score"])} · 1H + 5M · USDC</div></div>',
+                        f'</div><div style="font-size:10px;color:#9ca3af;margin-top:10px;">{row["exchange"]} · {row.get("quote_currency", "—")} · {row.get("setup_type", "—")} · Score {int(row["signal_score"])} · 1H + 5M</div></div>',
                         unsafe_allow_html=True,
                     )
 
@@ -1668,7 +1673,7 @@ try:
         with st.expander(f"Detalhes das {len(errors)} falhas"):
             st.dataframe(pd.DataFrame(errors), use_container_width=True, hide_index=True)
 
-    st.caption("Estratégia única: tendência 1H por EMA 50/200, rompimento 5M dos 20 candles anteriores, volume relativo e filtro ATR. Somente candles fechados. Paper Trading em USDC com TP1 parcial, TP2 final, taxas e slippage estimados. Funding histórico ainda não é contabilizado. Modo analítico: nenhuma ordem real é enviada.")
+    st.caption("Scanner multi-exchange: Hyperliquid, Binance USD-M, Bybit Linear e OKX; pares perpétuos USDT/USDC. Estratégia flexível com Breakout, Pullback e Momentum em candles fechados. Paper Trading unificado em USDC permanece na Hyperliquid; TP1 parcial, TP2 final, taxas e slippage estimados. Funding histórico ainda não é contabilizado. Nenhuma ordem real é enviada.")
 except Exception as exc:
     st.error(f"Falha ao carregar o VEXA: {exc}")
     st.info("Tente atualizar a aplicação. Se o erro persistir, envie a mensagem completa.")

@@ -1,16 +1,17 @@
 import unittest
+import numpy as np
 import pandas as pd
 
-from vexa_strategy import CONFIG, add_strategy_indicators
+from vexa_strategy import CONFIG, add_strategy_indicators, generate_signal
 
 
-class StructureBreakoutIndicatorTests(unittest.TestCase):
-    def make_candles(self, count=80):
+class FlexibleStrategyTests(unittest.TestCase):
+    def make_candles(self, count=100, interval=300_000):
         rows = []
         for i in range(count):
             close = 100 + i * 0.05
             rows.append({
-                "timestamp": i * 300_000,
+                "timestamp": i * interval,
                 "open": close - 0.02,
                 "high": close + 0.10,
                 "low": close - 0.10,
@@ -32,12 +33,57 @@ class StructureBreakoutIndicatorTests(unittest.TestCase):
         changed = candles.copy()
         changed.loc[70:, ["open", "high", "low", "close", "volume"]] *= 1.8
         revised = add_strategy_indicators(changed, CONFIG)
-        for column in ("ema_50", "ema_200", "atr", "rsi", "rvol", "breakout_high", "breakout_low"):
+        for column in ("ema_fast", "ema_slow", "ema_9", "ema_21", "atr", "rsi", "rvol", "breakout_high", "breakout_low"):
             self.assertAlmostEqual(
                 float(original.loc[60, column]),
                 float(revised.loc[60, column]),
                 places=10,
             )
+
+    def test_flexible_thresholds_are_less_restrictive_than_old_engine(self):
+        self.assertEqual(CONFIG.ema_fast, 20)
+        self.assertEqual(CONFIG.ema_slow, 50)
+        self.assertEqual(CONFIG.breakout_lookback, 12)
+        self.assertEqual(CONFIG.min_relative_volume, 0.65)
+        self.assertEqual(CONFIG.min_volume_24h_usd, 2_000_000)
+
+    def test_signal_can_be_generated_from_non_hyperliquid_venue(self):
+        # Smooth but directional 1H context.
+        h1 = []
+        for i in range(120):
+            close = 100 + i * 0.10
+            h1.append({
+                "timestamp": i * 3_600_000,
+                "open": close - 0.04, "high": close + 0.08,
+                "low": close - 0.08, "close": close, "volume": 1000.0,
+            })
+        candles_1h = pd.DataFrame(h1)
+
+        # 5M upward drift with oscillation; the last candle reclaims momentum
+        # with above-average volume, allowing a PULLBACK or MOMENTUM setup.
+        m5 = []
+        for i in range(100):
+            close = 100 + i * 0.004 + np.sin(i * 0.55) * 0.025
+            m5.append({
+                "timestamp": i * 300_000,
+                "open": close - 0.006, "high": close + 0.025,
+                "low": close - 0.035, "close": close, "volume": 100.0,
+            })
+        m5[-1]["open"] = m5[-2]["close"] - 0.025
+        m5[-1]["close"] = m5[-2]["close"] + 0.025
+        m5[-1]["high"] = m5[-1]["close"] + 0.008
+        m5[-1]["low"] = m5[-1]["open"] - 0.008
+        m5[-1]["volume"] = 180.0
+        candles_5m = pd.DataFrame(m5)
+
+        signal = generate_signal(
+            "BTC", candles_1h, candles_5m, 20_000_000,
+            exchange="Binance", quote_currency="USDT",
+        )
+        self.assertIsNotNone(signal, "Expected at least one valid pullback/momentum setup")
+        self.assertEqual(signal["exchange"], "Binance")
+        self.assertEqual(signal["margin_currency"], "USDT")
+        self.assertIn(signal["setup_type"], {"BREAKOUT", "PULLBACK", "MOMENTUM"})
 
 
 if __name__ == "__main__":
