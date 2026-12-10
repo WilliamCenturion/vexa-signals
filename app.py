@@ -902,7 +902,7 @@ def paper_close_open_trades():
                         "exit_price": exit_price,
                         "exit_reason": exit_reason,
                         "closed_at": brasilia_now().tz_convert("UTC").isoformat(),
-                        "gross_pnl": gross_total + (partial_pnl if tp1_hit else 0),
+                        "gross_pnl": gross_total,
                         "fees_usdc": total_fees,
                         "net_pnl": net_total,
                         "remaining_quantity": 0,
@@ -1450,8 +1450,6 @@ try:
         for paper_message in paper_close_messages + paper_open_messages:
             if "falha" in paper_message.lower() or "erro" in paper_message.lower():
                 errors.append({"exchange": "Paper Trading", "symbol": "—", "error": paper_message})
-        try:
-
 
 
 
