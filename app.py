@@ -1084,7 +1084,7 @@ def get_paper_management_candles(exchange, symbol, signal_candle_timestamp, time
         .sort_values("timestamp")
         .reset_index(drop=True)
     )
-    current_open = (now_ms // interval_ms) * interval_ms
+    current_open = (now_ms // candle_interval_ms) * candle_interval_ms
     return candles[candles["timestamp"] < current_open].copy()
 
 
