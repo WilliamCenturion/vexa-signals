@@ -2270,8 +2270,96 @@ def analyze_market(market):
                 "early_signal_timestamp": int(e5["timestamp"]),
             })
 
-    if signal == "AGUARDAR" and early["early_signal_status"] == "PRÉ-SINAL":
-        opportunity = "PRÉ-SINAL"
+        # Segundo setup antecipado: continuação macro + rompimento de estrutura.
+        # Não depende de toque/rejeição nas EMAs; procura o nível que o usuário
+        # pode antecipar manualmente ao ler a tendência macro.
+        structure5 = trigger_5m.iloc[-13:-1].copy()
+        if len(structure5) >= 8 and e_atr > 0:
+            structure_low = float(structure5["low"].min())
+            structure_high = float(structure5["high"].max())
+            bearish_macro = bool((bear_4h or bear_1h) and not (bull_4h and bull_1h))
+            bullish_macro = bool((bull_4h or bull_1h) and not (bear_4h and bear_1h))
+            short_structure_distance = (e_close - structure_low) / e_atr
+            long_structure_distance = (structure_high - e_close) / e_atr
+            short_structure_triggered = bool(
+                e_close < structure_low and abs(short_structure_distance) <= 0.45
+            )
+            long_structure_triggered = bool(
+                e_close > structure_high and abs(long_structure_distance) <= 0.45
+            )
+            short_structure_near = bool(
+                0 <= short_structure_distance <= 1.25
+            )
+            long_structure_near = bool(
+                0 <= long_structure_distance <= 1.25
+            )
+            short_structure_score = (
+                (24 if bear_4h else 0)
+                + (20 if bear_1h else 0)
+                + (12 if bear_15m else 0)
+                + (12 if e_ema9 < e_ema21 else 0)
+                + (8 if e_close < e_ema21 else 0)
+                + (8 if e_minus > e_plus else 0)
+                + (6 if e_rsi < 50 else 0)
+                + (5 if e_adx >= 12 else 0)
+                + (5 if e_rvol >= 0.45 else 0)
+            )
+            long_structure_score = (
+                (24 if bull_4h else 0)
+                + (20 if bull_1h else 0)
+                + (12 if bull_15m else 0)
+                + (12 if e_ema9 > e_ema21 else 0)
+                + (8 if e_close > e_ema21 else 0)
+                + (8 if e_plus > e_minus else 0)
+                + (6 if e_rsi > 50 else 0)
+                + (5 if e_adx >= 12 else 0)
+                + (5 if e_rvol >= 0.45 else 0)
+            )
+            if (
+                bearish_macro and not short_veto
+                and (short_structure_near or short_structure_triggered)
+                and short_structure_score >= 55
+                and short_structure_score > int(early.get("early_signal_score", 0))
+            ):
+                early.update({
+                    "early_signal_status": "GATILHO ATIVADO" if short_structure_triggered else "PRÉ-SINAL",
+                    "early_signal_direction": "SHORT",
+                    "early_signal_score": int(short_structure_score),
+                    "early_signal_setup": "CONTINUAÇÃO MACRO · ROMPIMENTO 5M · SHORT",
+                    "early_signal_trigger": structure_low,
+                    "early_signal_invalidation": structure_high + 0.15 * e_atr,
+                    "early_signal_reason": (
+                        "Preço perdeu o suporte estrutural de 5M alinhado à tendência macro. "
+                        "Gatilho já atravessado; avaliar distância/risco antes de qualquer entrada."
+                        if short_structure_triggered else
+                        "Tendência macro baixista com suporte 5M próximo. Gatilho antecipado na perda do suporte; não é entrada confirmada."
+                    ),
+                    "early_signal_timestamp": int(e5["timestamp"]),
+                })
+            elif (
+                bullish_macro and not long_veto
+                and (long_structure_near or long_structure_triggered)
+                and long_structure_score >= 55
+                and long_structure_score > int(early.get("early_signal_score", 0))
+            ):
+                early.update({
+                    "early_signal_status": "GATILHO ATIVADO" if long_structure_triggered else "PRÉ-SINAL",
+                    "early_signal_direction": "LONG",
+                    "early_signal_score": int(long_structure_score),
+                    "early_signal_setup": "CONTINUAÇÃO MACRO · ROMPIMENTO 5M · LONG",
+                    "early_signal_trigger": structure_high,
+                    "early_signal_invalidation": structure_low - 0.15 * e_atr,
+                    "early_signal_reason": (
+                        "Preço rompeu a resistência estrutural de 5M alinhada à tendência macro. "
+                        "Gatilho já atravessado; avaliar distância/risco antes de qualquer entrada."
+                        if long_structure_triggered else
+                        "Tendência macro altista com resistência 5M próxima. Gatilho antecipado no rompimento da resistência; não é entrada confirmada."
+                    ),
+                    "early_signal_timestamp": int(e5["timestamp"]),
+                })
+
+    if signal == "AGUARDAR" and early["early_signal_status"] in ("PRÉ-SINAL", "GATILHO ATIVADO"):
+        opportunity = early["early_signal_status"]
         setup_type = early["early_signal_setup"]
         direction_score = max(direction_score, early["early_signal_score"])
 
@@ -2342,7 +2430,7 @@ try:
     df = df.sort_values(["opportunity_status", "signal_score"],
                         ascending=[True, False])
     # Explicit priority order for stable ranking.
-    order = {"CONFIRMADO": 0, "PRÉ-SINAL": 1, "EM FORMAÇÃO": 2, "SEM SINAL": 3}
+    order = {"CONFIRMADO": 0, "PRÉ-SINAL": 1, "EM FORMAÇÃO": 2, "SEM SINAL": 4}
     df["_priority"] = df["opportunity_status"].map(order).fillna(3)
     df = df.sort_values(["_priority", "signal_score"], ascending=[True, False]).drop(columns="_priority")
 
@@ -2385,7 +2473,7 @@ try:
         st.info("Configure SUPABASE_URL e SUPABASE_SECRET_KEY nos Secrets do Streamlit para ativar o histórico permanente.")
     longs = int((df["signal"] == "LONG").sum())
     shorts = int((df["signal"] == "SHORT").sum())
-    pre = int(df["opportunity_status"].isin(["EM FORMAÇÃO", "PRÉ-SINAL"]).sum())
+    pre = int(df["opportunity_status"].isin(["EM FORMAÇÃO", "PRÉ-SINAL", "GATILHO ATIVADO"]).sum())
 
     scanner_tab, charts_tab, analytics_tab = st.tabs(["SCANNER", "GRÁFICOS", "ANALYTICS"])
 
@@ -2502,9 +2590,10 @@ try:
             status_priority = {
                 "CONFIRMADO": 0,
                 "PRÉ-SINAL": 1,
-                "EM FORMAÇÃO": 2,
+                "GATILHO ATIVADO": 2,
+                "EM FORMAÇÃO": 3,
                 "BLOQUEADO — ENTRADA ESTICADA": 3,
-                "SEM SINAL": 4,
+                "SEM SINAL": 5,
             }
             cards_view["_priority"] = cards_view["opportunity_status"].map(status_priority).fillna(4)
             cards_view = cards_view.sort_values(
@@ -2548,9 +2637,9 @@ try:
                         status = str(row.get("opportunity_status", "SEM SINAL"))
                         signal = (
                             str(row.get("early_signal_direction", "AGUARDAR"))
-                            if status == "PRÉ-SINAL" else str(row.get("signal", "AGUARDAR"))
+                            if status in ("PRÉ-SINAL", "GATILHO ATIVADO") else str(row.get("signal", "AGUARDAR"))
                         )
-                        raw_score = row.get("early_signal_score", 0) if status == "PRÉ-SINAL" else row.get("signal_score", 0)
+                        raw_score = row.get("early_signal_score", 0) if status in ("PRÉ-SINAL", "GATILHO ATIVADO") else row.get("signal_score", 0)
                         score = int(max(0, min(100, float(raw_score or 0))))
                         if signal == "LONG":
                             signal_color, signal_icon = "#4ade80", "▲"
@@ -2563,7 +2652,7 @@ try:
                             status_color, status_bg = "#86efac", "#123b2a"
                         elif "ESTICADA" in status:
                             status_color, status_bg = "#fca5a5", "#421d24"
-                        elif status in ("EM FORMAÇÃO", "PRÉ-SINAL"):
+                        elif status in ("EM FORMAÇÃO", "PRÉ-SINAL", "GATILHO ATIVADO"):
                             status_color, status_bg = "#e8d58a", "#3b3218"
                         else:
                             status_color, status_bg = "#cbd5e1", "#252932"
@@ -2638,9 +2727,9 @@ try:
                         )
                         st.markdown(metrics_html, unsafe_allow_html=True)
 
-                        if status == "PRÉ-SINAL":
+                        if status in ("PRÉ-SINAL", "GATILHO ATIVADO"):
                             early_items = [
-                                ("GATILHO 5M", "early_signal_trigger", "#f5c518"),
+                                ("NÍVEL ESTRUTURAL 5M", "early_signal_trigger", "#f5c518"),
                                 ("INVALIDAÇÃO", "early_signal_invalidation", "#f87171"),
                                 ("PREÇO ATUAL", "price", "#e5e7eb"),
                             ]
@@ -2660,6 +2749,8 @@ try:
                             )
                             st.markdown(early_html, unsafe_allow_html=True)
                             st.caption(str(row.get("early_signal_reason", "Pré-sinal; aguardar gatilho.")))
+                            if status == "GATILHO ATIVADO":
+                                st.warning("Gatilho atravessado — não perseguir preço sem reavaliar risco e distância do nível.")
 
                         # ENTRY, SL e TP aparecem apenas em oportunidades confirmadas.
                         if status == "CONFIRMADO" and signal in ("LONG", "SHORT"):
