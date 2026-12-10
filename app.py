@@ -2483,36 +2483,26 @@ try:
     if supabase_ready:
         paper_closed_count, paper_close_messages = paper_close_open_trades()
         paper_open_count, paper_open_messages = paper_open_confirmed_signals(confirmed)
-        if paper_closed_count:
-            st.caption(f"Paper Trading: {paper_closed_count} operação(ões) encerrada(s) neste ciclo.")
+        # Bloqueios esperados não são exibidos; falhas reais ficam no diagnóstico recolhido.
         for paper_message in paper_close_messages + paper_open_messages:
-            st.warning(paper_message)
-
+            if "falha" in paper_message.lower() or "erro" in paper_message.lower():
+                errors.append({"exchange": "Paper Trading", "symbol": "—", "error": paper_message})
         try:
             momentum_closed_count, momentum_close_messages = momentum_paper_close_open_trades()
             momentum_open_count, momentum_open_messages = momentum_paper_open_signals(df)
-            if momentum_closed_count:
-                st.caption(f"Momentum Paper: {momentum_closed_count} operação(ões) encerrada(s) neste ciclo.")
             for momentum_message in momentum_close_messages + momentum_open_messages:
-                st.warning(momentum_message)
+                if "falha" in momentum_message.lower() or "erro" in momentum_message.lower():
+                    errors.append({"exchange": "Momentum Paper", "symbol": "—", "error": momentum_message})
         except Exception as momentum_db_error:
-            st.warning(
-                "Laboratório Momentum ainda não foi ativado no Supabase. Execute a migração "
-                "supabase/migrations/20261209_create_momentum_paper_trades.sql. "
-                f"Detalhe: {str(momentum_db_error)[:180]}"
-            )
+            errors.append({"exchange": "Momentum Paper", "symbol": "—", "error": str(momentum_db_error)})
 
 
 
     if supabase_ready:
         try:
-            saved_count = save_confirmed_opportunities(confirmed)
-            if saved_count:
-                st.caption(f"Histórico: {saved_count} sinais confirmados enviados ao banco; duplicatas são ignoradas automaticamente.")
+            save_confirmed_opportunities(confirmed)
         except Exception as db_error:
-            st.warning(f"Histórico Supabase indisponível nesta atualização: {db_error}")
-    else:
-        st.info("Configure SUPABASE_URL e SUPABASE_SECRET_KEY nos Secrets do Streamlit para ativar o histórico permanente.")
+            errors.append({"exchange": "Supabase", "symbol": "Histórico", "error": str(db_error)})
     longs = int((df["signal"] == "LONG").sum())
     shorts = int((df["signal"] == "SHORT").sum())
     pre = int(df["opportunity_status"].isin(["EM FORMAÇÃO", "PRÉ-SINAL", "GATILHO ATIVADO"]).sum())
