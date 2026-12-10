@@ -493,6 +493,8 @@ def save_confirmed_opportunities(frame):
             "entry": db_value(row["entry"]),
             "stop_loss": db_value(row["stop_loss"]),
             "take_profit": db_value(row["take_profit"]),
+            "take_profit_1": db_value(row["take_profit_1"]),
+            "take_profit_2": db_value(row["take_profit_2"]),
             "signal_score": int(row["signal_score"]),
             "score_long": int(row["score_long"]),
             "score_short": int(row["score_short"]),
@@ -508,7 +510,7 @@ def save_confirmed_opportunities(frame):
     supabase_request(
         "POST",
         "opportunities",
-        params={"on_conflict": "exchange,symbol,timeframe,direction,candle_timestamp"},
+        params={"on_conflict": "exchange,symbol,timeframe,candle_timestamp"},
         payload=records,
         prefer="resolution=ignore-duplicates,return=minimal",
     )
@@ -520,7 +522,7 @@ def load_opportunity_history(limit=200):
         "GET",
         "opportunities",
         params={
-            "select": "id,detected_at,exchange,symbol,direction,timeframe,status,entry,stop_loss,take_profit,signal_score,rsi,adx,rvol,candle_timestamp",
+            "select": "id,detected_at,exchange,symbol,direction,timeframe,status,entry,stop_loss,take_profit,take_profit_1,take_profit_2,signal_score,rsi,adx,rvol,candle_timestamp",
             "order": "detected_at.desc",
             "limit": str(limit),
             "exchange": "eq.Hyperliquid",
