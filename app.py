@@ -2832,45 +2832,39 @@ try:
                                 unsafe_allow_html=True,
                             )
     
-        momentum_view = df[df["momentum_status"].isin(["CONFIRMADO", "MONITORAR"])].copy()
-        with st.expander(
-            f"⚡ VEXA MOMENTUM CONTINUATION · {len(momentum_view)} candidatos",
-            expanded=True,
-        ):
-            st.caption(
-                "Motor de scalping independente no 5M: retração EMA 9/21, rompimento de microestrutura "
-                "e reclaim/perda de EMA. 15M/1H/4H funcionam como contexto; Pullback permanece separado."
-            )
-            if momentum_view.empty:
-                st.info("Nenhum gatilho 5M confirmado ou próximo das EMAs neste ciclo. O scanner reavalia automaticamente.")
+        confirmed_momentum = df[df["momentum_status"] == "CONFIRMADO"].copy()
+        with st.expander("⚡ VEXA MOMENTUM", expanded=True):
+            if confirmed_momentum.empty:
+                st.info("Nenhuma entrada Momentum confirmada neste momento.")
             else:
-                momentum_display = momentum_view[[
-                    "symbol", "momentum_direction", "momentum_status", "momentum_setup_type", "momentum_score",
-                    "momentum_context_1h", "momentum_adx_5m", "momentum_rvol_5m",
-                    "momentum_reason",
-                ]].rename(columns={
-                    "symbol": "ATIVO",
-                    "momentum_direction": "DIREÇÃO",
-                    "momentum_status": "STATUS",
-                    "momentum_setup_type": "SETUP",
-                    "momentum_score": "SCORE",
-                    "momentum_context_1h": "CONTEXTO 1H",
-                    "momentum_adx_5m": "ADX 5M",
-                    "momentum_rvol_5m": "RVOL 5M",
-                    "momentum_reason": "DIAGNÓSTICO",
-                })
-                st.dataframe(momentum_display, hide_index=True, use_container_width=True)
-                confirmed_momentum = momentum_view[momentum_view["momentum_status"] == "CONFIRMADO"]
-                if not confirmed_momentum.empty:
-                    st.caption("Níveis de referência do laboratório — não são ordens reais.")
-                    st.dataframe(confirmed_momentum[[
-                        "symbol", "momentum_direction", "momentum_entry",
-                        "momentum_stop_loss", "momentum_take_profit", "momentum_score",
-                    ]].rename(columns={
-                        "symbol": "ATIVO", "momentum_direction": "DIREÇÃO",
-                        "momentum_entry": "ENTRADA 5M", "momentum_stop_loss": "STOP",
-                        "momentum_take_profit": "ALVO 1,3R", "momentum_score": "SCORE",
-                    }), hide_index=True, use_container_width=True)
+                card_columns = st.columns(2)
+                for index, (_, momentum_row) in enumerate(confirmed_momentum.iterrows()):
+                    direction = str(momentum_row.get("momentum_direction", "")).upper()
+                    side_color = "#4ade80" if direction == "LONG" else "#f87171"
+                    side_label = "COMPRA · LONG" if direction == "LONG" else "VENDA · SHORT"
+                    entry_value = format_price(momentum_row.get("momentum_entry"))
+                    stop_value = format_price(momentum_row.get("momentum_stop_loss"))
+                    target_value = format_price(momentum_row.get("momentum_take_profit"))
+                    symbol_value = str(momentum_row.get("symbol", "—"))
+                    with card_columns[index % 2]:
+                        st.markdown(
+                            f'<div style="background:#17191f;border:1px solid #30343d;'
+                            f'border-radius:10px;padding:13px 14px;margin:4px 0 10px 0;">'
+                            f'<div style="display:flex;justify-content:space-between;align-items:center;'
+                            f'gap:8px;margin-bottom:12px;">'
+                            f'<span style="font-size:17px;font-weight:800;color:#f3f4f6;">{symbol_value}</span>'
+                            f'<span style="font-size:11px;font-weight:800;color:{side_color};">{side_label}</span>'
+                            f'</div>'
+                            f'<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;">'
+                            f'<div><div style="font-size:9px;color:#9ca3af;">ENTRADA</div>'
+                            f'<div style="font-size:14px;font-weight:750;color:#f5c518;">{entry_value}</div></div>'
+                            f'<div><div style="font-size:9px;color:#9ca3af;">STOP LOSS</div>'
+                            f'<div style="font-size:14px;font-weight:750;color:#f87171;">{stop_value}</div></div>'
+                            f'<div><div style="font-size:9px;color:#9ca3af;">TAKE PROFIT</div>'
+                            f'<div style="font-size:14px;font-weight:750;color:#4ade80;">{target_value}</div></div>'
+                            f'</div></div>',
+                            unsafe_allow_html=True,
+                        )
 
         # Gráficos de sinais confirmados ficam recolhidos para reduzir ruído visual.
         if not confirmed.empty:
