@@ -22,6 +22,7 @@ alter table public.paper_trades
     add column if not exists take_profit_1 numeric(30,12),
     add column if not exists take_profit_2 numeric(30,12),
     add column if not exists tp1_hit boolean not null default false,
+    add column if not exists tp1_candle_timestamp bigint,
     add column if not exists remaining_quantity numeric(30,12),
     add column if not exists partial_pnl_usdc numeric(20,8) not null default 0,
     add column if not exists funding_usdc numeric(20,8) not null default 0,
