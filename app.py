@@ -130,7 +130,7 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
-st.caption("HYPERLIQUID | CONFLUÊNCIA 4H + 1H | SETUP 15M")
+st.caption("HYPERLIQUID PERPETUALS | STRUCTURE BREAKOUT 1H + 5M | MARGIN USDC")
 st.markdown(
     """
     <div class="vexa-notice">
@@ -728,14 +728,14 @@ def paper_open_confirmed_signals(confirmed_frame):
 
 def get_paper_management_candles(exchange, symbol, signal_candle_timestamp):
     """
-    Busca candles fechados de 5m após o candle de sinal de 15m.
+    Busca candles fechados de 5m após o candle de sinal de 5m.
     Separado do timeframe do Scanner para proteger posições com mais granularidade.
     """
     if exchange != "Hyperliquid":
         raise ValueError("Exchange não suportada no gerenciamento Paper Trading.")
 
     interval_ms = 5 * 60 * 1000
-    scanner_interval_ms = 15 * 60 * 1000
+    scanner_interval_ms = 5 * 60 * 1000
     now_ms = int(time.time() * 1000)
     start_ms = int(signal_candle_timestamp) + scanner_interval_ms
 
@@ -1509,268 +1509,41 @@ try:
         else:
             st.info("Nenhum ativo disponível para exibição no gráfico.")
 
-    with scanner_tab:
-        st.markdown("### Visão geral")
-        c1,c2,c3,c4,c5 = st.columns(5)
-        c1.metric("MERCADOS ANALISADOS", len(df))
-        c2.metric("LONG", longs)
-        c3.metric("SHORT", shorts)
-        c4.metric("PRÉ / FORMAÇÃO", pre)
-        c5.metric("FALHAS", len(errors))
-
-        with st.expander("🔎 DIAGNÓSTICO DOS SINAIS", expanded=False):
-            st.caption("Mostra por que cada ativo ainda não confirmou uma entrada. Itens de pontuação não são bloqueios obrigatórios.")
-            diagnostic_view = df[df["signal"] == "AGUARDAR"].copy()
-            if diagnostic_view.empty:
-                st.success("Todos os ativos com sinal direcional foram confirmados ou não há setups pendentes.")
-            else:
-                diagnostic_table = diagnostic_view[[
-                    "symbol", "diagnostic_direction", "signal_score",
-                    "opportunity_status", "setup_type", "diagnostic_blockers",
-                ]].rename(columns={
-                    "symbol": "ATIVO",
-                    "diagnostic_direction": "DIREÇÃO AVALIADA",
-                    "signal_score": "SCORE",
-                    "opportunity_status": "STATUS",
-                    "setup_type": "SETUP",
-                    "diagnostic_blockers": "MOTIVOS PARA AGUARDAR",
-                })
-                st.dataframe(diagnostic_table, hide_index=True, use_container_width=True)
-                with st.expander("Ver todas as verificações por ativo", expanded=False):
-                    detail = diagnostic_view[["symbol", "diagnostic_direction", "diagnostic_checks"]].rename(columns={
-                        "symbol": "ATIVO",
-                        "diagnostic_direction": "DIREÇÃO",
-                        "diagnostic_checks": "VERIFICAÇÕES",
-                    })
-                    st.dataframe(detail, hide_index=True, use_container_width=True)
-
-        with st.expander("⚙️ FILTROS AVANÇADOS", expanded=False):
-            filter_col1, filter_col2 = st.columns(2)
-            with filter_col1:
-                direction_filter = st.multiselect(
-                    "Direção", ["LONG", "SHORT", "AGUARDAR"],
-                    default=["LONG", "SHORT", "AGUARDAR"]
-                )
-            with filter_col2:
-                min_score = st.slider("Pontuação mínima", 0, 100, 0, 5)
-
-        view = df[
-            (df["exchange"] == "Hyperliquid")
-            & df["signal"].isin(direction_filter)
-            & (df["signal_score"] >= min_score)
-        ].copy()
+    view = df[(df["exchange"] == "Hyperliquid") & df["signal"].isin(["LONG", "SHORT"])].copy()
 
     with scanner_tab:
-        # Cards compactos de oportunidade — visão principal do scanner.
-        st.markdown("### Oportunidades")
-        st.caption("Sinais ordenados por confirmação e pontuação.")
+        st.markdown("### Entradas confirmadas")
         if view.empty:
-            st.info("Nenhum ativo corresponde aos filtros selecionados.")
+            st.info("Nenhuma entrada confirmada neste momento.")
         else:
-            cards_view = view.copy()
-            status_priority = {
-                "CONFIRMADO": 0,
-                "PRÉ-SINAL": 1,
-                "GATILHO ATIVADO": 2,
-                "EM FORMAÇÃO": 3,
-                "BLOQUEADO — ENTRADA ESTICADA": 3,
-                "SEM SINAL": 5,
-            }
-            cards_view["_priority"] = cards_view["opportunity_status"].map(status_priority).fillna(4)
-            cards_view = cards_view.sort_values(
-                ["_priority", "signal_score"], ascending=[True, False]
-            )
+            card_cols = st.columns(2, gap="small")
+            for index, (_, row) in enumerate(view.sort_values("signal_score", ascending=False).iterrows()):
+                direction = str(row["signal"])
+                side_color = "#4ade80" if direction == "LONG" else "#f87171"
+                side_label = "COMPRA · LONG" if direction == "LONG" else "VENDA · SHORT"
+                def price_text(value):
+                    value = pd.to_numeric(pd.Series([value]), errors="coerce").iloc[0]
+                    if pd.isna(value) or not np.isfinite(value):
+                        return "—"
+                    absolute = abs(float(value))
+                    digits = 2 if absolute >= 100 else 4 if absolute >= 1 else 6 if absolute >= 0.01 else 8
+                    return f"{value:,.{digits}f}"
+                with card_cols[index % 2]:
+                    st.markdown(
+                        f'<div style="background:#17191f;border:1px solid #30343d;border-radius:10px;'
+                        f'padding:14px;margin:4px 0 10px;">'
+                        f'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">'
+                        f'<span style="font-size:18px;font-weight:800;color:#f3f4f6;">{row["symbol"]}</span>'
+                        f'<span style="font-size:12px;font-weight:800;color:{side_color};">{side_label}</span></div>'
+                        f'<div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;">'
+                        f'<div><div style="font-size:9px;color:#9ca3af;">ENTRADA</div><div style="font-size:13px;font-weight:750;color:#f5c518;">{price_text(row["entry"])}</div></div>'
+                        f'<div><div style="font-size:9px;color:#9ca3af;">STOP LOSS</div><div style="font-size:13px;font-weight:750;color:#f87171;">{price_text(row["stop_loss"])}</div></div>'
+                        f'<div><div style="font-size:9px;color:#9ca3af;">TP1</div><div style="font-size:13px;font-weight:750;color:#4ade80;">{price_text(row["take_profit_1"])}</div></div>'
+                        f'<div><div style="font-size:9px;color:#9ca3af;">TP2</div><div style="font-size:13px;font-weight:750;color:#4ade80;">{price_text(row["take_profit_2"])}</div></div>'
+                        f'</div><div style="font-size:10px;color:#9ca3af;margin-top:10px;">Score {int(row["signal_score"])} · 1H + 5M · USDC</div></div>',
+                        unsafe_allow_html=True,
+                    )
 
-            def card_number(row, key, digits=1, suffix=""):
-                value = pd.to_numeric(pd.Series([row.get(key)]), errors="coerce").iloc[0]
-                return f"{value:.{digits}f}{suffix}" if pd.notna(value) else "—"
-
-            def card_price(row, key):
-                value = pd.to_numeric(pd.Series([row.get(key)]), errors="coerce").iloc[0]
-                if pd.isna(value) or not np.isfinite(value):
-                    return "—"
-                absolute = abs(float(value))
-                digits = (
-                    2 if absolute >= 100 else
-                    4 if absolute >= 1 else
-                    6 if absolute >= 0.01 else
-                    8 if absolute >= 0.0001 else 10
-                )
-                return f"{value:,.{digits}f}"
-
-            def context_badge(value):
-                palette = {
-                    "ALTA": ("#123b2a", "#86efac", "▲"),
-                    "BAIXA": ("#421d24", "#fca5a5", "▼"),
-                    "LATERAL": ("#3b3218", "#e8d58a", "◆"),
-                }
-                bg, fg, arrow = palette.get(str(value), ("#252932", "#cbd5e1", "•"))
-                return (
-                    f'<div style="background:{bg};color:{fg};padding:5px 3px;'
-                    f'border-radius:6px;text-align:center;font-size:10px;font-weight:700;">'
-                    f'{arrow} {value}</div>'
-                )
-
-            card_cols = st.columns(3, gap="small")
-            for index, (_, row) in enumerate(cards_view.iterrows()):
-                with card_cols[index % 3]:
-                    with st.container(border=True):
-                        status = str(row.get("opportunity_status", "SEM SINAL"))
-                        signal = (
-                            str(row.get("early_signal_direction", "AGUARDAR"))
-                            if status in ("PRÉ-SINAL", "GATILHO ATIVADO") else str(row.get("signal", "AGUARDAR"))
-                        )
-                        raw_score = row.get("early_signal_score", 0) if status in ("PRÉ-SINAL", "GATILHO ATIVADO") else row.get("signal_score", 0)
-                        score = int(max(0, min(100, float(raw_score or 0))))
-                        if signal == "LONG":
-                            signal_color, signal_icon = "#4ade80", "▲"
-                        elif signal == "SHORT":
-                            signal_color, signal_icon = "#f87171", "▼"
-                        else:
-                            signal_color, signal_icon = "#d6b84a", "Ⅱ"
-
-                        if status == "CONFIRMADO":
-                            status_color, status_bg = "#86efac", "#123b2a"
-                        elif "ESTICADA" in status:
-                            status_color, status_bg = "#fca5a5", "#421d24"
-                        elif status in ("EM FORMAÇÃO", "PRÉ-SINAL", "GATILHO ATIVADO"):
-                            status_color, status_bg = "#e8d58a", "#3b3218"
-                        else:
-                            status_color, status_bg = "#cbd5e1", "#252932"
-
-                        score_color = (
-                            "#f87171" if score < 50 else
-                            "#d6b84a" if score < 70 else
-                            "#86efac" if score < 85 else "#4ade80"
-                        )
-                        head_left, head_right = st.columns([2, 1])
-                        with head_left:
-                            st.markdown(
-                                f'<div style="font-size:11px;color:#9ca3af;">{row.get("exchange", "—")}</div>'
-                                f'<div style="font-size:18px;font-weight:750;color:#f3f4f6;">{row.get("symbol", "—")}</div>',
-                                unsafe_allow_html=True,
-                            )
-                        with head_right:
-                            st.markdown(
-                                f'<div style="text-align:right;padding-top:7px;font-size:13px;'
-                                f'font-weight:800;color:{signal_color};">{signal_icon} {signal}</div>',
-                                unsafe_allow_html=True,
-                            )
-
-                        st.markdown(
-                            f'<div style="display:inline-block;background:{status_bg};color:{status_color};'
-                            f'padding:4px 7px;border-radius:5px;font-size:9px;font-weight:750;'
-                            f'letter-spacing:.4px;">{status}</div>',
-                            unsafe_allow_html=True,
-                        )
-                        score_left, score_right = st.columns([3, 1])
-                        with score_left:
-                            st.markdown(
-                                f'<div style="font-size:9px;color:#9ca3af;margin-top:8px;">SCORE</div>'
-                                f'<div style="height:6px;background:#292d35;border-radius:20px;margin-top:5px;">'
-                                f'<div style="height:6px;width:{score}%;background:{score_color};border-radius:20px;"></div></div>',
-                                unsafe_allow_html=True,
-                            )
-                        with score_right:
-                            st.markdown(
-                                f'<div style="text-align:right;font-size:18px;font-weight:800;'
-                                f'color:{score_color};padding-top:10px;">{score}<span style="font-size:9px;color:#9ca3af;">/100</span></div>',
-                                unsafe_allow_html=True,
-                            )
-
-                        ctx1, ctx2, ctx3 = st.columns(3)
-                        for col, label, key in [
-                            (ctx1, "4H · MACRO", "context_4h"),
-                            (ctx2, "1H · CONFIRMAÇÃO", "context_1h"),
-                            (ctx3, "15M · SETUP", "context_15m"),
-                        ]:
-                            with col:
-                                st.markdown(
-                                    f'<div style="font-size:8px;color:#9ca3af;margin:7px 0 4px;">{label}</div>'
-                                    f'{context_badge(row.get(key, "—"))}',
-                                    unsafe_allow_html=True,
-                                )
-
-                        metrics_html = (
-                            '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));'
-                            'gap:6px;margin-top:8px;">'
-                            + ''.join([
-                                f'<div style="background:#17191f;border:1px solid #30343d;border-radius:7px;'
-                                f'padding:7px 8px;"><div style="font-size:9px;color:#9ca3af;">{label}</div>'
-                                f'<div style="font-size:17px;font-weight:700;color:#f3f4f6;margin-top:2px;">{value}</div></div>'
-                                for label, value in [
-                                    ("RSI", card_number(row, "rsi", 1)),
-                                    ("ADX", card_number(row, "adx", 1)),
-                                    ("RVOL", card_number(row, "rvol", 2, "x")),
-                                ]
-                            ])
-                            + '</div>'
-                        )
-                        st.markdown(metrics_html, unsafe_allow_html=True)
-
-                        if status in ("PRÉ-SINAL", "GATILHO ATIVADO"):
-                            early_items = [
-                                ("ENTRY", "early_signal_entry", "#f5c518"),
-                                ("STOP LOSS", "early_signal_stop_loss", "#f87171"),
-                                ("TAKE PROFIT", "early_signal_take_profit", "#4ade80"),
-                            ]
-                            early_html = (
-                                '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));'
-                                'gap:6px;margin-top:7px;">'
-                                + ''.join([
-                                    f'<div style="background:#17191f;border:1px solid #51451f;border-radius:7px;'
-                                    f'padding:7px 8px;min-width:0;">'
-                                    f'<div style="font-size:9px;color:#9ca3af;white-space:nowrap;">{label}</div>'
-                                    f'<div style="font-size:clamp(11px,1.15vw,14px);font-weight:750;'
-                                    f'color:{accent};margin-top:3px;overflow-wrap:anywhere;">'
-                                    f'{card_price(row, key)}</div></div>'
-                                    for label, key, accent in early_items
-                                ])
-                                + '</div>'
-                            )
-                            st.markdown(early_html, unsafe_allow_html=True)
-                            plan_status = str(row.get("early_signal_plan_status", "SEM PLANO"))
-                            rr_value = pd.to_numeric(pd.Series([row.get("early_signal_risk_reward")]), errors="coerce").iloc[0]
-                            if plan_status == "PLANO VÁLIDO" and pd.notna(rr_value):
-                                st.caption(
-                                    f'{row.get("early_signal_entry_type", "—")} · '
-                                    f'RISK / REWARD: 1:{rr_value:.2f}'
-                                )
-                            else:
-                                st.warning(f"Plano não validado: {plan_status}.")
-                            st.caption(str(row.get("early_signal_reason", "Pré-sinal; aguardar gatilho.")))
-                            if status == "GATILHO ATIVADO":
-                                st.warning("Gatilho atravessado — entrada calculada no fechamento 5M; confira o preço antes de executar.")
-
-                        # ENTRY, SL e TP aparecem apenas em oportunidades confirmadas.
-                        if status == "CONFIRMADO" and signal in ("LONG", "SHORT"):
-                            level_items = [
-                                ("ENTRY", "entry", "#f5c518"),
-                                ("STOP LOSS", "stop_loss", "#f87171"),
-                                ("TAKE PROFIT", "take_profit", "#4ade80"),
-                            ]
-                            levels_html = (
-                                '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));'
-                                'gap:6px;margin-top:7px;">'
-                                + ''.join([
-                                    f'<div style="background:#17191f;border:1px solid #30343d;border-radius:7px;'
-                                    f'padding:7px 8px;min-width:0;">'
-                                    f'<div style="font-size:9px;color:#9ca3af;white-space:nowrap;">{label}</div>'
-                                    f'<div style="font-size:clamp(11px,1.15vw,14px);font-weight:750;'
-                                    f'color:{accent};margin-top:3px;overflow-wrap:anywhere;">'
-                                    f'{card_price(row, key)}</div></div>'
-                                    for label, key, accent in level_items
-                                ])
-                                + '</div>'
-                            )
-                            st.markdown(levels_html, unsafe_allow_html=True)
-                            risk_reward = str(row.get("risk_reward", "—"))
-                            st.markdown(
-                                f'<div style="text-align:right;font-size:9px;color:#9ca3af;margin-top:5px;">'
-                                f'RISK / REWARD: <span style="color:#d6b84a;font-weight:750;">{risk_reward}</span></div>',
-                                unsafe_allow_html=True,
-                            )
-    
         # Gráficos de sinais confirmados ficam recolhidos para reduzir ruído visual.
         if not confirmed.empty:
             with st.expander(f"Gráficos dos {len(confirmed)} sinais confirmados", expanded=False):
