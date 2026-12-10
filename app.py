@@ -132,7 +132,7 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
-st.caption("HYPERLIQUID PERPETUALS | STRUCTURE BREAKOUT 1H + 5M | MARGIN USDC")
+st.caption("MULTI-EXCHANGE PERPETUALS | BREAKOUT + PULLBACK + MOMENTUM | USDT / USDC")
 st.markdown(
     """
     <div class="vexa-notice">
@@ -496,7 +496,7 @@ def save_confirmed_opportunities(frame):
     if frame.empty:
         return 0
 
-    # Defesa adicional: somente sinais originados na Hyperliquid entram no histórico.
+    # Persiste oportunidades de todas as corretoras; Paper Trading continua restrito à Hyperliquid.
     records = []
     for row in frame.to_dict("records"):
         records.append({
@@ -1556,7 +1556,7 @@ try:
                         f'<div><div style="font-size:9px;color:#9ca3af;">STOP LOSS</div><div style="font-size:13px;font-weight:750;color:#f87171;">{price_text(row["stop_loss"])}</div></div>'
                         f'<div><div style="font-size:9px;color:#9ca3af;">TP1</div><div style="font-size:13px;font-weight:750;color:#4ade80;">{price_text(row["take_profit_1"])}</div></div>'
                         f'<div><div style="font-size:9px;color:#9ca3af;">TP2</div><div style="font-size:13px;font-weight:750;color:#4ade80;">{price_text(row["take_profit_2"])}</div></div>'
-                        f'</div><div style="font-size:10px;color:#9ca3af;margin-top:10px;">Score {int(row["signal_score"])} · 1H + 5M · USDC</div></div>',
+                        f'</div><div style="font-size:10px;color:#9ca3af;margin-top:10px;">{row["exchange"]} · {row.get("quote_currency", "—")} · {row.get("setup_type", "—")} · Score {int(row["signal_score"])} · 1H + 5M</div></div>',
                         unsafe_allow_html=True,
                     )
 
@@ -1674,7 +1674,7 @@ try:
         with st.expander(f"Detalhes das {len(errors)} falhas"):
             st.dataframe(pd.DataFrame(errors), use_container_width=True, hide_index=True)
 
-    st.caption("Estratégia única: tendência 1H por EMA 50/200, rompimento 5M dos 20 candles anteriores, volume relativo e filtro ATR. Somente candles fechados. Paper Trading em USDC com TP1 parcial, TP2 final, taxas e slippage estimados. Funding histórico ainda não é contabilizado. Modo analítico: nenhuma ordem real é enviada.")
+    st.caption("Scanner multi-exchange: Hyperliquid, Binance USD-M, Bybit Linear e OKX; pares perpétuos USDT/USDC. Estratégia flexível com Breakout, Pullback e Momentum em candles fechados. Paper Trading unificado em USDC permanece na Hyperliquid; TP1 parcial, TP2 final, taxas e slippage estimados. Funding histórico ainda não é contabilizado. Nenhuma ordem real é enviada.")
 except Exception as exc:
     st.error(f"Falha ao carregar o VEXA: {exc}")
     st.info("Tente atualizar a aplicação. Se o erro persistir, envie a mensagem completa.")
