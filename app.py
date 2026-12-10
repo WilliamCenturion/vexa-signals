@@ -2445,6 +2445,10 @@ def analyze_market(market):
         opportunity = "CONFIRMADO TÁTICO"
         setup_type = f"{early_setup} · CONFIRMAÇÃO TÁTICA 5M"
         direction_score = tactical_score
+        if tactical_signal == "LONG":
+            score_long = tactical_score
+        else:
+            score_short = tactical_score
         signal_source = "TACTICAL_5M"
     elif signal in ("LONG", "SHORT"):
         paper_timeframe = TIMEFRAME
