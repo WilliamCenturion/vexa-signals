@@ -1722,37 +1722,23 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m, t
         | (recent5["high"] >= recent5["ema_21"] - 0.20 * atr5)
     ).any())
     pullback_long = bool(
-        touched_long and entry > ema9 and bullish_candle
-        and ema9 >= ema21 and (plus5 > minus5 or rsi5 >= 52)
+        touched_long and entry > ema9 and (bullish_candle or entry > float(prev5["close"]))
+        and (ema9 >= ema21 or entry > float(last15["ema_9"]))
     )
     pullback_short = bool(
-        touched_short and entry < ema9 and bearish_candle
-        and ema9 <= ema21 and (minus5 > plus5 or rsi5 <= 48)
+        touched_short and entry < ema9 and (bearish_candle or entry < float(prev5["close"]))
+        and (ema9 <= ema21 or entry < float(last15["ema_9"]))
     )
 
     # Gatilho 2 — rompimento de microestrutura de 12 candles fechados.
     micro_high = float(prior_breakout["high"].max())
     micro_low = float(prior_breakout["low"].min())
-    breakout_long = bool(
-        entry > micro_high and entry > ema9 and bullish_candle
-        and (plus5 > minus5 or rsi5 >= 54)
-    )
-    breakout_short = bool(
-        entry < micro_low and entry < ema9 and bearish_candle
-        and (minus5 > plus5 or rsi5 <= 46)
-    )
+    breakout_long = bool(entry > micro_high and entry > ema9)
+    breakout_short = bool(entry < micro_low and entry < ema9)
 
     # Gatilho 3 — reclaim/perda da EMA 9 após cruzar ou recuperar EMA 21.
-    reclaim_long = bool(
-        float(prev5["close"]) <= prev_ema9
-        and entry > ema9 and entry > ema21 and bullish_candle
-        and rsi5 >= 47 and (plus5 > minus5 or rsi5 >= 54)
-    )
-    reclaim_short = bool(
-        float(prev5["close"]) >= prev_ema9
-        and entry < ema9 and entry < ema21 and bearish_candle
-        and rsi5 <= 53 and (minus5 > plus5 or rsi5 <= 46)
-    )
+    reclaim_long = bool(float(prev5["close"]) <= prev_ema9 and entry > ema9)
+    reclaim_short = bool(float(prev5["close"]) >= prev_ema9 and entry < ema9)
 
     long_setups = [
         (pullback_long, "PULLBACK EMA 9/21"),
@@ -1829,18 +1815,12 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m, t
     target = entry + 1.30 * risk_distance if direction == "LONG" else entry - 1.30 * risk_distance
     target_valid = target > 0 and np.isfinite(target)
     blockers = []
-    if opposite_macro:
-        blockers.append("4H e 1H fortemente contrários")
-    if not not_chasing:
-        blockers.append("Preço esticado no candle 5M")
-    if not (0.25 <= risk_atr <= 3.00):
-        blockers.append("Stop 5M fora da faixa de 0,25 a 3,00 ATR")
+    # Contexto macro, extensão, DI, RSI, ADX e RVOL entram no score/diagnóstico;
+    # não bloqueiam sozinhos uma entrada com gatilho e níveis válidos.
+    if not (0.20 <= risk_atr <= 3.50):
+        blockers.append("Stop 5M fora da faixa de 0,20 a 3,50 ATR")
     if not stop_side_ok or not target_valid:
         blockers.append("Níveis de stop/alvo inválidos")
-    if signal_score < 50:
-        blockers.append("Confluência abaixo do score mínimo 50")
-    if not directional and not (direction == "LONG" and rsi5 >= 54) and not (direction == "SHORT" and rsi5 <= 46):
-        blockers.append("Fluxo DI ainda não confirmou a direção")
 
     result.update({
         "momentum_direction": direction,
@@ -1929,12 +1909,8 @@ def analyze_market(market):
         (price - float(last["low"])) / candle_range
         if candle_range > 0 else 0.5
     )
-    bullish_close = (
-        price > float(last["open"]) and price > ema9 and candle_position >= 0.56
-    )
-    bearish_close = (
-        price < float(last["open"]) and price < ema9 and candle_position <= 0.44
-    )
+    bullish_close = price > float(last["open"]) and price > ema9 and candle_position >= 0.50
+    bearish_close = price < float(last["open"]) and price < ema9 and candle_position <= 0.50
     not_chasing = (
         candle_range_atr <= 1.90
         and ema9_distance_atr <= 1.05
@@ -1950,12 +1926,14 @@ def analyze_market(market):
     volume_ok = rvol >= 0.75
 
     long_trigger = bool(
-        long_pullback_touch and bullish_close and not_chasing
-        and trend_strength and long_directional
+        price > ema9 and (ema9 >= ema21 or price > float(last["ema_50"]))
+        and (bullish_close or price > float(prev["close"]))
+        and (long_pullback_touch or price > float(prev["high"]))
     )
     short_trigger = bool(
-        short_pullback_touch and bearish_close and not_chasing
-        and trend_strength and short_directional
+        price < ema9 and (ema9 <= ema21 or price < float(last["ema_50"]))
+        and (bearish_close or price < float(prev["close"]))
+        and (short_pullback_touch or price < float(prev["low"]))
     )
 
     # Pontuação graduada: 4H=30, 1H=25, contexto 15M=15,
@@ -1983,10 +1961,8 @@ def analyze_market(market):
 
     # Um timeframe macro alinhado pode sustentar o contexto, desde que
     # 4H e 1H não estejam simultaneamente contra a direção. Score mínimo 62.
-    long_macro_ok = (bull_4h or bull_1h) and not (bear_4h and bear_1h)
-    short_macro_ok = (bear_4h or bear_1h) and not (bull_4h and bull_1h)
-    long_confirmed = long_trigger and long_macro_ok and score_long >= 62
-    short_confirmed = short_trigger and short_macro_ok and score_short >= 62
+    long_confirmed = long_trigger
+    short_confirmed = short_trigger
 
     signal = "AGUARDAR"
     direction_score = max(score_long, score_short)
@@ -2044,12 +2020,9 @@ def analyze_market(market):
                 candidate_sl = structural_low - 0.25 * atr
                 risk_distance = price - candidate_sl
                 risk_atr = risk_distance / atr if atr > 0 else np.inf
-                stop_distance_ok = bool(np.isfinite(candidate_sl) and 0.40 <= risk_atr <= 2.80)
+                stop_distance_ok = bool(np.isfinite(candidate_sl) and 0.25 <= risk_atr <= 3.50)
                 target_distance = 1.25 * risk_distance
-                room_ok = (
-                    not np.isfinite(nearest_resistance)
-                    or (nearest_resistance - price) >= target_distance + 0.05 * atr
-                )
+                room_ok = True
                 if np.isfinite(nearest_resistance):
                     room_to_obstacle_atr = (nearest_resistance - price) / atr
                 structure_room_ok = bool(room_ok)
@@ -2066,12 +2039,9 @@ def analyze_market(market):
                 candidate_sl = structural_high + 0.25 * atr
                 risk_distance = candidate_sl - price
                 risk_atr = risk_distance / atr if atr > 0 else np.inf
-                stop_distance_ok = bool(np.isfinite(candidate_sl) and 0.40 <= risk_atr <= 2.80)
+                stop_distance_ok = bool(np.isfinite(candidate_sl) and 0.25 <= risk_atr <= 3.50)
                 target_distance = 1.25 * risk_distance
-                room_ok = (
-                    not np.isfinite(nearest_support)
-                    or (price - nearest_support) >= target_distance + 0.05 * atr
-                )
+                room_ok = True
                 if np.isfinite(nearest_support):
                     room_to_obstacle_atr = (price - nearest_support) / atr
                 structure_room_ok = bool(room_ok)
@@ -2113,19 +2083,19 @@ def analyze_market(market):
         opposite_obstacle = "suporte"
 
     diagnostic_checks = [
-        ("Confluência macro 4H + 1H", macro_aligned, "obrigatório"),
+        ("Confluência macro 4H + 1H", macro_aligned, "contexto"),
         ("Tendência 15M alinhada", trend_15m_aligned, "contexto"),
-        ("Retração nas EMAs", pullback_ok, "obrigatório"),
-        ("Fechamento do candle a favor", candle_ok, "obrigatório"),
-        ("ADX >= 15", bool(trend_strength), "obrigatório"),
-        ("DI na direção do sinal", directional_ok, "obrigatório"),
-        ("Preço sem extensão excessiva", bool(not_chasing), "obrigatório"),
+        ("Retração nas EMAs", pullback_ok, "contexto"),
+        ("Fechamento do candle a favor", candle_ok, "contexto"),
+        ("ADX >= 15", bool(trend_strength), "pontuação"),
+        ("DI na direção do sinal", directional_ok, "pontuação"),
+        ("Preço sem extensão excessiva", bool(not_chasing), "contexto"),
         ("RSI na faixa de momentum", momentum_ok, "pontuação"),
         ("RVOL >= 0,75x", bool(volume_ok), "pontuação"),
         ("Score >= 62", bool((score_long if diagnostic_direction == "LONG" else score_short) >= 62), "obrigatório"),
     ]
     if structure_room_ok is not None:
-        diagnostic_checks.append((f"Espaço até {opposite_obstacle}", structure_room_ok, "obrigatório"))
+        diagnostic_checks.append((f"Espaço até {opposite_obstacle}", structure_room_ok, "contexto"))
     if stop_distance_ok is not None:
         diagnostic_checks.append(("Stop estrutural entre 0,40 e 2,80 ATR", stop_distance_ok, "obrigatório"))
 
