@@ -12,7 +12,7 @@ drop table if exists public.paper_momentum_trades;
 
 -- Paper Trading becomes a single USDC-denominated ledger.
 -- Rename legacy fields only when they exist; then guarantee the USDC fields.
-do $
+do $vexa$
 begin
     if exists (
         select 1 from information_schema.columns
@@ -33,7 +33,7 @@ begin
     ) then
         alter table public.paper_trades rename column fees_usdt to fees_usdc;
     end if;
-end $;
+end $vexa$;
 
 alter table public.paper_trades
     add column if not exists notional_usdc numeric(30,12),
