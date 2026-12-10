@@ -620,14 +620,16 @@ def paper_open_confirmed_signals(confirmed_frame):
 
         entry = float(row["entry"])
         stop = float(row["stop_loss"])
-        target = float(row["take_profit"])
+        target_1 = float(row["take_profit_1"])
+        target_2 = float(row["take_profit_2"])
+        target = target_2
         direction = row["signal"]
         distance = abs(entry - stop)
 
-        if not all(np.isfinite(v) and v > 0 for v in (entry, stop, target)) or distance <= 0:
+        if not all(np.isfinite(v) and v > 0 for v in (entry, stop, target_1, target_2)) or distance <= 0:
             continue
-        if (direction == "LONG" and not (stop < entry < target)) or (
-            direction == "SHORT" and not (target < entry < stop)
+        if (direction == "LONG" and not (stop < entry < target_1 < target_2)) or (
+            direction == "SHORT" and not (target_2 < target_1 < entry < stop)
         ):
             continue
 
@@ -662,9 +664,18 @@ def paper_open_confirmed_signals(confirmed_frame):
             "opened_at": pd.to_datetime(int(row["candle_timestamp"]), unit="ms", utc=True).isoformat(),
             "entry_price": entry,
             "stop_loss": stop,
-            "take_profit": target,
+            "take_profit": target_2,
+            "take_profit_1": target_1,
+            "take_profit_2": target_2,
+            "tp1_hit": False,
+            "tp1_candle_timestamp": None,
+            "remaining_quantity": quantity,
+            "partial_pnl_usdc": 0,
+            "funding_usdc": 0,
+            "strategy": "STRUCTURE_BREAKOUT",
+            "margin_currency": "USDC",
             "quantity": quantity,
-            "notional_usdt": notional,
+            "notional_usdc": notional,
             "risk_amount": actual_risk,
             "risk_pct": (actual_risk / equity) * 100 if equity else 0,
             "signal_score": int(row["signal_score"]),
@@ -767,137 +778,110 @@ def get_paper_management_candles(exchange, symbol, signal_candle_timestamp):
 
 
 def paper_close_open_trades():
-    """
-    Gerencia posições simuladas em candles fechados de 5m.
-    Proteção progressiva compatível com alvo fixo de 1.5R:
-    +1R move para break-even líquido; +1.25R protege +0.5R.
-    O stop só avança, nunca recua.
-    """
+    """Manage one unified Paper position with 50% TP1 and remaining 50% TP2."""
     try:
         opened = paper_load_trades(status="OPEN", limit=500)
     except Exception as exc:
         return 0, [f"Não foi possível carregar posições simuladas: {exc}"]
-
     if opened.empty:
         return 0, []
 
-    closed_count = 0
-    messages = []
+    closed_count, messages = 0, []
     for trade in opened.to_dict("records"):
         try:
             candles = get_paper_management_candles(
                 trade["exchange"], trade["symbol"], int(trade["candle_timestamp"])
             )
+            if candles.empty:
+                continue
 
             entry = float(trade["entry_price"])
-            qty = float(trade["quantity"])
-            original_risk = (
-                float(trade.get("risk_amount") or 0) / qty
-                if qty > 0 else 0.0
-            )
-            if not np.isfinite(original_risk) or original_risk <= 0:
-                messages.append(f"{trade.get('symbol', 'Ativo')}: risco inicial inválido; gerenciamento ignorado.")
-                continue
-
+            original_qty = float(trade["quantity"])
+            remaining_qty = float(trade.get("remaining_quantity") or original_qty)
             direction = str(trade["direction"]).upper()
-            if direction not in ("LONG", "SHORT"):
+            if direction not in ("LONG", "SHORT") or original_qty <= 0 or remaining_qty <= 0:
                 continue
 
-            signal_candle_ts = int(trade["candle_timestamp"])
-            # Reprocessa a sequência de candles 5m fechados desde a entrada para
-            # reconstruir o trailing stop de forma determinística.
-            future = candles[candles["timestamp"] > signal_candle_ts]
+            tp1 = float(trade.get("take_profit_1") or trade["take_profit"])
+            tp2 = float(trade.get("take_profit_2") or trade["take_profit"])
+            initial_risk = float(trade.get("risk_amount") or 0) / original_qty
+            if initial_risk <= 0 or not np.isfinite(initial_risk):
+                messages.append(f"{trade.get('symbol', 'Ativo')}: risco inicial inválido.")
+                continue
+
+            tp1_hit = bool(trade.get("tp1_hit", False))
+            partial_pnl = float(trade.get("partial_pnl_usdc") or 0)
+            tp1_ts = trade.get("tp1_candle_timestamp")
+            current_stop = float(trade["stop_loss"])
+            if not tp1_hit:
+                current_stop = entry - initial_risk if direction == "LONG" else entry + initial_risk
+
+            future = candles[candles["timestamp"] > int(tp1_ts if tp1_hit and tp1_ts else trade["candle_timestamp"])]
             if future.empty:
                 continue
 
-            target = float(trade["take_profit"])
-            initial_stop = entry - original_risk if direction == "LONG" else entry + original_risk
-            current_stop = initial_stop
             exit_price = None
             exit_reason = None
-
+            partial_update = None
             for candle in future.sort_values("timestamp").to_dict("records"):
-                high = float(candle["high"])
-                low = float(candle["low"])
-                if direction == "LONG":
-                    hit_stop = low <= current_stop
-                    hit_target = high >= target
-                else:
-                    hit_stop = high >= current_stop
-                    hit_target = low <= target
-
-                # Quando stop e alvo cabem no mesmo candle, assume o stop primeiro.
-                if hit_stop:
-                    exit_price = current_stop
-                    tolerance = original_risk * 0.05
-                    if direction == "LONG":
-                        if abs(current_stop - initial_stop) <= tolerance:
-                            exit_reason = "SL"
-                        elif abs(current_stop - entry) <= tolerance:
-                            exit_reason = "BE"
-                        else:
-                            exit_reason = "TRAILING_SL"
-                    else:
-                        if abs(current_stop - initial_stop) <= tolerance:
-                            exit_reason = "SL"
-                        elif abs(current_stop - entry) <= tolerance:
-                            exit_reason = "BE"
-                        else:
-                            exit_reason = "TRAILING_SL"
+                high, low = float(candle["high"]), float(candle["low"])
+                hit_stop = low <= current_stop if direction == "LONG" else high >= current_stop
+                hit_tp2 = high >= tp2 if direction == "LONG" else low <= tp2
+                if hit_stop:  # conservative assumption when stop and target overlap in one candle
+                    exit_price, exit_reason = current_stop, ("BE" if tp1_hit else "SL")
+                    break
+                if hit_tp2:
+                    exit_price, exit_reason = tp2, "TP2"
+                    break
+                hit_tp1 = high >= tp1 if direction == "LONG" else low <= tp1
+                if not tp1_hit and hit_tp1:
+                    partial_qty = original_qty * 0.5
+                    remaining_qty = original_qty - partial_qty
+                    gross_partial = (tp1-entry)*partial_qty if direction == "LONG" else (entry-tp1)*partial_qty
+                    entry_fee_partial = entry*partial_qty*PAPER_FEE_RATE
+                    exit_fee_partial = tp1*partial_qty*PAPER_FEE_RATE
+                    partial_pnl += gross_partial-entry_fee_partial-exit_fee_partial
+                    current_stop = (
+                        max(current_stop, entry*(1+PAPER_FEE_RATE)/(1-PAPER_FEE_RATE))
+                        if direction == "LONG"
+                        else min(current_stop, entry*(1-PAPER_FEE_RATE)/(1+PAPER_FEE_RATE))
+                    )
+                    tp1_hit = True
+                    partial_update = {
+                        "tp1_hit": True,
+                        "tp1_candle_timestamp": int(candle["timestamp"]),
+                        "remaining_quantity": remaining_qty,
+                        "partial_pnl_usdc": partial_pnl,
+                        "stop_loss": current_stop,
+                    }
+                    # TP1 is processed once; subsequent candles manage the runner.
                     break
 
-                if hit_target:
-                    exit_price = target
-                    exit_reason = "TP"
-                    break
-
-                # Atualiza a proteção somente após o fechamento do candle.
-                # O novo stop passa a valer a partir do candle seguinte.
-                favorable_r = (
-                    (high - entry) / original_risk
-                    if direction == "LONG"
-                    else (entry - low) / original_risk
+            if partial_update:
+                supabase_request(
+                    "PATCH", "paper_trades",
+                    params={"id": f"eq.{trade['id']}", "status": "eq.OPEN"},
+                    payload=partial_update, prefer="return=minimal",
                 )
-                locked_r = None
-                if favorable_r >= 1.25:
-                    locked_r = 0.5
-                elif favorable_r >= 1.0:
-                    locked_r = 0.0
-
-                if locked_r is not None:
-                    if direction == "LONG":
-                        candidate_stop = entry + locked_r * original_risk
-                        if locked_r == 0.0:
-                            # Break-even líquido aproximado, incluindo taxa de entrada e saída.
-                            candidate_stop = max(
-                                candidate_stop,
-                                entry * (1 + PAPER_FEE_RATE) / (1 - PAPER_FEE_RATE)
-                            )
-                        current_stop = max(current_stop, candidate_stop)
-                    else:
-                        candidate_stop = entry - locked_r * original_risk
-                        if locked_r == 0.0:
-                            candidate_stop = min(
-                                candidate_stop,
-                                entry * (1 - PAPER_FEE_RATE) / (1 + PAPER_FEE_RATE)
-                            )
-                        current_stop = min(current_stop, candidate_stop)
-
+                # Re-run on next scanner cycle from the candle after TP1.
+                if exit_price is None:
+                    continue
 
             if exit_price is not None:
-                if direction == "LONG":
-                    gross = (exit_price - entry) * qty
-                else:
-                    gross = (entry - exit_price) * qty
-
-                entry_fee = float(trade["notional_usdt"]) * PAPER_FEE_RATE
-                exit_fee = (exit_price * qty) * PAPER_FEE_RATE
-                fees = entry_fee + exit_fee
-                net = gross - fees
-
+                gross_remaining = (
+                    (exit_price-entry)*remaining_qty
+                    if direction == "LONG"
+                    else (entry-exit_price)*remaining_qty
+                )
+                remaining_entry_fee = entry*remaining_qty*PAPER_FEE_RATE
+                remaining_exit_fee = exit_price*remaining_qty*PAPER_FEE_RATE
+                fees = remaining_entry_fee + remaining_exit_fee
+                gross_total = gross_remaining
+                net_total = partial_pnl + gross_remaining - fees
+                # Include partial realized P&L and fees in the final aggregate.
+                partial_gross_estimate = partial_pnl
                 supabase_request(
-                    "PATCH",
-                    "paper_trades",
+                    "PATCH", "paper_trades",
                     params={"id": f"eq.{trade['id']}", "status": "eq.OPEN"},
                     payload={
                         "status": "CLOSED",
@@ -905,28 +889,23 @@ def paper_close_open_trades():
                         "exit_price": exit_price,
                         "exit_reason": exit_reason,
                         "closed_at": brasilia_now().tz_convert("UTC").isoformat(),
-                        "gross_pnl": gross,
+                        "gross_pnl": gross_total + (partial_pnl if tp1_hit else 0),
                         "fees_usdc": fees,
-                        "net_pnl": net,
+                        "net_pnl": net_total,
+                        "remaining_quantity": 0,
                     },
                     prefer="return=minimal",
                 )
                 closed_count += 1
-            else:
-                # Persiste o stop atual para exibição. Na próxima atualização,
-                # o algoritmo reconstrói a evolução desde o stop inicial original.
+            elif not partial_update:
                 supabase_request(
-                    "PATCH",
-                    "paper_trades",
+                    "PATCH", "paper_trades",
                     params={"id": f"eq.{trade['id']}", "status": "eq.OPEN"},
-                    payload={
-                        "stop_loss": current_stop,
-                    },
+                    payload={"stop_loss": current_stop, "remaining_quantity": remaining_qty},
                     prefer="return=minimal",
                 )
         except Exception as exc:
             messages.append(f"{trade.get('symbol', 'Ativo')}: erro ao monitorar ({exc}).")
-
     return closed_count, messages
 
 def render_paper_trading_dashboard():
@@ -982,8 +961,8 @@ def render_paper_trading_dashboard():
 
     st.markdown("### Indicadores de desempenho")
     kpi_values = [
-        ("PATRIMÔNIO", f"{equity:,.2f} USDT", "#f3f4f6"),
-        ("P&L REALIZADO", f"{realized:+,.2f} USDT", "#4ade80" if realized >= 0 else "#f87171"),
+        ("PATRIMÔNIO", f"{equity:,.2f} USDC", "#f3f4f6"),
+        ("P&L REALIZADO", f"{realized:+,.2f} USDC", "#4ade80" if realized >= 0 else "#f87171"),
         ("WIN RATE", f"{win_rate:.1f}%" if total_closed else "—", "#d6b84a"),
         ("OPERAÇÕES ABERTAS", str(len(opened)), "#f3f4f6"),
         ("PROFIT FACTOR LÍQ.", f"{profit_factor:.2f}" if np.isfinite(profit_factor) else "∞", "#4ade80" if profit_factor >= 1 else "#f87171"),
@@ -994,15 +973,15 @@ def render_paper_trading_dashboard():
             analytics_kpi(label, value, accent)
 
     st.caption(
-        f"Capital inicial: {PAPER_INITIAL_CAPITAL:.2f} USDT  ·  "
+        f"Capital inicial: {PAPER_INITIAL_CAPITAL:.2f} USDC  ·  "
         f"Risco-alvo: {PAPER_RISK_PCT*100:.1f}%  ·  "
         f"Exposição máxima/operação: {PAPER_MAX_EXPOSURE_PCT*100:.0f}%  ·  "
-        f"Exposição aberta: {exposure:.2f} USDT  ·  Taxa estimada: {PAPER_FEE_RATE*100:.2f}% por lado"
+        f"Exposição aberta: {exposure:.2f} USDC  ·  Taxa estimada: {PAPER_FEE_RATE*100:.2f}% por lado"
     )
 
     secondary_values = [
         ("ENCERRADAS", str(total_closed), "#f3f4f6"),
-        ("EXPECTÂNCIA", f"{expectancy:+.3f} USDT" if total_closed else "—", "#4ade80" if expectancy >= 0 else "#f87171"),
+        ("EXPECTÂNCIA", f"{expectancy:+.3f} USDC" if total_closed else "—", "#4ade80" if expectancy >= 0 else "#f87171"),
         ("VITÓRIAS / DERROTAS", f"{wins} / {losses}", "#d6b84a"),
         ("DRAWDOWN MÁX.", f"{max_drawdown:.2f}%" if total_closed else "—", "#f87171"),
         ("RETORNO MÉDIO (R)", f"{average_r:+.2f}R" if total_closed else "—", "#4ade80" if average_r >= 0 else "#f87171"),
@@ -1074,10 +1053,10 @@ def render_paper_trading_dashboard():
             "exchange": "CORRETORA", "symbol": "ATIVO", "timeframe": "TF",
             "direction": "DIREÇÃO", "status": "STATUS", "opened_at": "ABERTURA",
             "entry_price": "ENTRADA", "stop_loss": "STOP", "take_profit": "ALVO",
-            "quantity": "QTD", "notional_usdt": "EXPOSIÇÃO",
+            "quantity": "QTD", "notional_usdc": "EXPOSIÇÃO",
             "risk_amount": "RISCO", "exit_price": "SAÍDA",
             "exit_reason": "MOTIVO", "closed_at": "FECHAMENTO",
-            "gross_pnl": "P&L BRUTO", "fees_usdt": "TAXAS",
+            "gross_pnl": "P&L BRUTO", "fees_usdc": "TAXAS",
             "net_pnl": "P&L LÍQ.", "signal_score": "SCORE",
         })
         st.markdown("### Operações em andamento")
@@ -1113,11 +1092,11 @@ def render_paper_trading_dashboard():
             chart_data = closed.copy()
             chart_data["net_pnl"] = pd.to_numeric(chart_data["net_pnl"], errors="coerce")
             chart_data["quantity"] = pd.to_numeric(chart_data["quantity"], errors="coerce")
-            chart_data["notional_usdt"] = pd.to_numeric(chart_data["notional_usdt"], errors="coerce")
+            chart_data["notional_usdc"] = pd.to_numeric(chart_data["notional_usdc"], errors="coerce")
             chart_data["closed_at"] = pd.to_datetime(chart_data["closed_at"], utc=True, errors="coerce")
             chart_data = chart_data[
                 (chart_data["quantity"] > 0)
-                & (chart_data["notional_usdt"] > 0)
+                & (chart_data["notional_usdc"] > 0)
                 & chart_data["net_pnl"].notna()
                 & chart_data["closed_at"].notna()
             ].copy()
@@ -1178,7 +1157,7 @@ def render_paper_trading_dashboard():
                             name="Patrimônio",
                             line={"color": "#D6B84A", "width": 2.5},
                             marker={"size": 5, "color": "#D6B84A"},
-                            hovertemplate="%{x|%d/%m/%Y %H:%M}<br>Patrimônio: %{y:.4f} USDT<extra></extra>",
+                            hovertemplate="%{x|%d/%m/%Y %H:%M}<br>Patrimônio: %{y:.4f} USDC<extra></extra>",
                         ))
                         equity_fig.add_hline(
                             y=PAPER_INITIAL_CAPITAL,
@@ -1193,7 +1172,7 @@ def render_paper_trading_dashboard():
                             plot_bgcolor="#111318",
                             font={"color": "#E5E7EB"},
                             xaxis_title="Fechamento",
-                            yaxis_title="USDT",
+                            yaxis_title="USDC",
                             height=330,
                             margin={"l": 12, "r": 12, "t": 48, "b": 38},
                             hovermode="x unified",
@@ -1211,7 +1190,7 @@ def render_paper_trading_dashboard():
                             marker={"size": 5},
                             fill="tozeroy",
                             fillcolor="rgba(74,222,128,0.08)",
-                            hovertemplate="%{x|%d/%m/%Y %H:%M}<br>P&L: %{y:+.4f} USDT<extra></extra>",
+                            hovertemplate="%{x|%d/%m/%Y %H:%M}<br>P&L: %{y:+.4f} USDC<extra></extra>",
                         ))
                         pnl_fig.add_hline(y=0, line_dash="dot", line_color="#888888")
                         pnl_fig.update_layout(
@@ -1221,7 +1200,7 @@ def render_paper_trading_dashboard():
                             plot_bgcolor="#111318",
                             font={"color": "#E5E7EB"},
                             xaxis_title="Fechamento",
-                            yaxis_title="USDT",
+                            yaxis_title="USDC",
                             height=330,
                             margin={"l": 12, "r": 12, "t": 48, "b": 38},
                             hovermode="x unified",
@@ -1258,7 +1237,7 @@ def render_paper_trading_dashboard():
                             orientation="h",
                             marker={"color": asset_colors},
                             customdata=asset_stats[["operations"]],
-                            hovertemplate="%{y}<br>P&L: %{x:+.4f} USDT<br>Operações: %{customdata[0]}<extra></extra>",
+                            hovertemplate="%{y}<br>P&L: %{x:+.4f} USDC<br>Operações: %{customdata[0]}<extra></extra>",
                         ))
                         asset_fig.add_vline(x=0, line_color="#888888", line_dash="dot")
                         asset_fig.update_layout(
@@ -1267,7 +1246,7 @@ def render_paper_trading_dashboard():
                             paper_bgcolor="#090909",
                             plot_bgcolor="#111318",
                             font={"color": "#E5E7EB"},
-                            xaxis_title="P&L líquido (USDT)",
+                            xaxis_title="P&L líquido (USDC)",
                             yaxis_title="",
                             height=330,
                             margin={"l": 12, "r": 12, "t": 48, "b": 38},
@@ -1289,7 +1268,7 @@ def render_paper_trading_dashboard():
                             orientation="h",
                             marker={"color": direction_colors, "cornerradius": 5},
                             text=[
-                                f'{pnl:+.3f} USDT  ·  {int(ops)} ops  ·  {rate:.1f}% win'
+                                f'{pnl:+.3f} USDC  ·  {int(ops)} ops  ·  {rate:.1f}% win'
                                 for pnl, ops, rate in zip(
                                     direction_view["total_pnl"],
                                     direction_view["operations"],
@@ -1300,7 +1279,7 @@ def render_paper_trading_dashboard():
                             insidetextanchor="middle",
                             customdata=direction_view[["operations", "win_rate"]],
                             hovertemplate=(
-                                "%{y}<br>P&L: %{x:+.4f} USDT"
+                                "%{y}<br>P&L: %{x:+.4f} USDC"
                                 "<br>Operações: %{customdata[0]}"
                                 "<br>Win rate: %{customdata[1]:.1f}%<extra></extra>"
                             ),
@@ -1312,7 +1291,7 @@ def render_paper_trading_dashboard():
                             paper_bgcolor="#090909",
                             plot_bgcolor="#111318",
                             font={"color": "#E5E7EB"},
-                            xaxis_title="P&L líquido (USDT)",
+                            xaxis_title="P&L líquido (USDC)",
                             yaxis_title="",
                             yaxis={"categoryorder": "array", "categoryarray": ["LONG", "SHORT"]},
                             height=330,
