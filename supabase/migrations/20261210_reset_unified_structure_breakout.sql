@@ -1,0 +1,40 @@
+-- VEXA unified Structure Breakout reset.
+-- DESTRUCTIVE: clears historical opportunities and both old Paper ledgers.
+-- Run manually in Supabase SQL Editor after deploying the matching application version.
+begin;
+
+truncate table
+    public.paper_momentum_trades,
+    public.paper_trades,
+    public.opportunities
+restart identity cascade;
+
+drop table if exists public.paper_momentum_trades;
+
+-- Paper Trading becomes a single USDC-denominated ledger.
+alter table public.paper_trades
+    rename column notional_usdt to notional_usdc;
+
+alter table public.paper_trades
+    rename column fees_usdt to fees_usdc;
+
+alter table public.paper_trades
+    add column if not exists take_profit_1 numeric(30,12),
+    add column if not exists take_profit_2 numeric(30,12),
+    add column if not exists tp1_hit boolean not null default false,
+    add column if not exists remaining_quantity numeric(30,12),
+    add column if not exists partial_pnl_usdc numeric(20,8) not null default 0,
+    add column if not exists funding_usdc numeric(20,8) not null default 0,
+    add column if not exists strategy text not null default 'STRUCTURE_BREAKOUT',
+    add column if not exists margin_currency text not null default 'USDC';
+
+-- Existing take_profit remains as a compatibility field and will store TP2.
+update public.paper_trades
+set
+    take_profit_1 = coalesce(take_profit_1, take_profit),
+    take_profit_2 = coalesce(take_profit_2, take_profit),
+    remaining_quantity = coalesce(remaining_quantity, quantity),
+    strategy = 'STRUCTURE_BREAKOUT',
+    margin_currency = 'USDC';
+
+commit;
