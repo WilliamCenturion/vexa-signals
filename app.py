@@ -2425,6 +2425,11 @@ def analyze_market(market):
                     "early_signal_entry_type": plan_entry_type,
                     "early_signal_plan_status": "PLANO VÁLIDO",
                 })
+                if early_status == "GATILHO ATIVADO":
+                    early["early_signal_reason"] = (
+                        "Gatilho estrutural atravessado. Entrada calculada no último fechamento 5M; "
+                        "revalidar o preço atual antes de executar."
+                    )
             else:
                 early["early_signal_plan_status"] = "ESPAÇO INSUFICIENTE ATÉ A ESTRUTURA"
         else:
