@@ -145,7 +145,7 @@ st.markdown(
 
 CHART_TIMEFRAMES = ["5m", "15m", "1h", "4h", "1d"]
 if "vexa_chart_tf_inline" not in st.session_state:
-    st.session_state["vexa_chart_tf_inline"] = "15m"
+    st.session_state["vexa_chart_tf_inline"] = "5m"
 
 
 @st.cache_data(ttl=60, show_spinner=False)
@@ -690,7 +690,7 @@ def paper_open_confirmed_signals(confirmed_frame):
             supabase_request(
                 "POST",
                 "paper_trades",
-                params={"on_conflict": "exchange,symbol,timeframe,direction,candle_timestamp"},
+                params={"on_conflict": "exchange,symbol,timeframe,candle_timestamp"},
                 payload=payload,
                 prefer="resolution=ignore-duplicates,return=representation",
             )
@@ -1130,7 +1130,7 @@ def render_paper_trading_dashboard():
                 with filter_col2:
                     selected_timeframe = st.selectbox(
                         "Timeframe para análise", timeframes,
-                        index=timeframes.index("15m") if "15m" in timeframes else 0,
+                        index=timeframes.index("5m") if "5m" in timeframes else 0,
                         key="analytics_timeframe_filter",
                     )
 
@@ -1569,7 +1569,7 @@ try:
                             )
                             render_candlestick_chart(
                                 opportunity_candles,
-                                chart_title + " | 15M",
+                                chart_title + " | 5M",
                                 entry=opportunity["entry"],
                                 stop_loss=opportunity["stop_loss"],
                                 take_profit=opportunity["take_profit"],
@@ -1617,7 +1617,7 @@ try:
                             history_chart_timeframe = st.segmented_control(
                                 "Período do gráfico histórico",
                                 options=["5m", "15m", "1h", "4h", "1d"],
-                                default="15m",
+                                default="5m",
                                 key="vexa_history_chart_timeframe",
                             )
                             history_options = history_df.to_dict("records")
@@ -1664,7 +1664,7 @@ try:
         with st.expander(f"Detalhes das {len(errors)} falhas"):
             st.dataframe(pd.DataFrame(errors), use_container_width=True, hide_index=True)
 
-    st.caption("Universo: Hyperliquid. Confluência ponderada: 4H (30 pontos), 1H (25), contexto 15M (15) e gatilho 15M (15), com momentum, ADX, RVOL e DI complementares. Somente candles fechados. Anti-FOMO e gatilho 15M continuam obrigatórios. Entrada é preço de referência; stop e alvo são níveis técnicos por ATR (1,2x / 1,8x), não garantias de execução. Sinais são analíticos, não recomendações financeiras.")
+    st.caption("Estratégia única: tendência 1H por EMA 50/200, rompimento 5M dos 20 candles anteriores, volume relativo e filtro ATR. Somente candles fechados. Paper Trading em USDC com TP1 parcial, TP2 final, taxas e slippage estimados. Funding histórico ainda não é contabilizado. Modo analítico: nenhuma ordem real é enviada.")
 except Exception as exc:
     st.error(f"Falha ao carregar o VEXA: {exc}")
     st.info("Tente atualizar a aplicação. Se o erro persistir, envie a mensagem completa.")
