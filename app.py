@@ -2382,8 +2382,15 @@ def analyze_market(market):
     tactical_candidate = (
         early_status == "PRÉ-SINAL" and early_setup.startswith("REJEIÇÃO EMA 9/21")
     ) or early_status == "GATILHO ATIVADO"
+    tactical_macro_aligned = (
+        (early_direction == "SHORT" and (bear_4h or bear_1h))
+        or (early_direction == "LONG" and (bull_4h or bull_1h))
+    )
 
-    if tactical_candidate and len(trigger_5m) >= 205 and early_direction in ("LONG", "SHORT"):
+    if (
+        tactical_candidate and tactical_macro_aligned
+        and len(trigger_5m) >= 205 and early_direction in ("LONG", "SHORT")
+    ):
         tactical_candle = trigger_5m.iloc[-1]
         tactical_entry = float(tactical_candle["close"])
         tactical_atr = float(tactical_candle["atr"])
