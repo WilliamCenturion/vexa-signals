@@ -877,7 +877,7 @@ def momentum_get_management_candles(exchange, symbol, entry_candle_timestamp):
     if candles.empty:
         return candles
     candles = candles.drop_duplicates("timestamp").sort_values("timestamp").reset_index(drop=True)
-    current_open = (now_ms // interval_ms) * interval_ms
+    current_open = (now_ms // candle_interval_ms) * candle_interval_ms
     return candles[candles["timestamp"] < current_open].copy()
 
 
