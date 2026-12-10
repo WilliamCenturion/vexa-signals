@@ -94,8 +94,17 @@ def fetch_exchange_universe(
                 "volume_24h_usd": quote_volume,
                 "funding_rate": funding,
             })
-        rows.sort(key=lambda row: row["volume_24h_usd"], reverse=True)
-        return rows[:max_markets], None
+        # Keep one contract per base asset and venue. Prefer USDT when both
+        # quote variants exist so historical charts resolve to the same contract.
+        rows.sort(key=lambda row: (
+            0 if row["quote_currency"] == "USDT" else 1,
+            -row["volume_24h_usd"],
+        ))
+        selected = {}
+        for row in rows:
+            selected.setdefault(row["symbol"], row)
+        ranked = sorted(selected.values(), key=lambda row: row["volume_24h_usd"], reverse=True)
+        return ranked[:max_markets], None
     except Exception as exc:
         return [], f"{exchange_name}: {type(exc).__name__}: {exc}"
 
