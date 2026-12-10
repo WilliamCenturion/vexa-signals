@@ -550,7 +550,8 @@ PAPER_INITIAL_CAPITAL = 30.0
 PAPER_RISK_PCT = 0.02
 PAPER_MIN_NOTIONAL = 0.0  # sem bloqueio por exposição mínima; o risco dimensiona a posição
 PAPER_MAX_EXPOSURE_PCT = 0.50  # exposição máxima por operação: 50% do patrimônio
-PAPER_FEE_RATE = 0.0005  # estimativa: 0,05% por lado
+PAPER_FEE_RATE = 0.0005  # estimativa taker: 0,05% por lado
+PAPER_SLIPPAGE_RATE = 0.0003  # hipótese conservadora: 0,03% por execução
 PAPER_MAX_OPEN_TRADES = 10
 
 
@@ -618,12 +619,13 @@ def paper_open_confirmed_signals(confirmed_frame):
             messages.append(f"Limite de {PAPER_MAX_OPEN_TRADES} operações abertas atingido.")
             break
 
-        entry = float(row["entry"])
+        signal_entry = float(row["entry"])
+        direction = row["signal"]
+        entry = signal_entry * (1 + PAPER_SLIPPAGE_RATE if direction == "LONG" else 1 - PAPER_SLIPPAGE_RATE)
         stop = float(row["stop_loss"])
         target_1 = float(row["take_profit_1"])
         target_2 = float(row["take_profit_2"])
         target = target_2
-        direction = row["signal"]
         distance = abs(entry - stop)
 
         if not all(np.isfinite(v) and v > 0 for v in (entry, stop, target_1, target_2)) or distance <= 0:
@@ -830,18 +832,21 @@ def paper_close_open_trades():
                 hit_stop = low <= current_stop if direction == "LONG" else high >= current_stop
                 hit_tp2 = high >= tp2 if direction == "LONG" else low <= tp2
                 if hit_stop:  # conservative assumption when stop and target overlap in one candle
-                    exit_price, exit_reason = current_stop, ("BE" if tp1_hit else "SL")
+                    exit_price = current_stop * (1 - PAPER_SLIPPAGE_RATE if direction == "LONG" else 1 + PAPER_SLIPPAGE_RATE)
+                    exit_reason = "BE" if tp1_hit else "SL"
                     break
                 if hit_tp2:
-                    exit_price, exit_reason = tp2, "TP2"
+                    exit_price = tp2 * (1 - PAPER_SLIPPAGE_RATE if direction == "LONG" else 1 + PAPER_SLIPPAGE_RATE)
+                    exit_reason = "TP2"
                     break
                 hit_tp1 = high >= tp1 if direction == "LONG" else low <= tp1
                 if not tp1_hit and hit_tp1:
                     partial_qty = original_qty * 0.5
                     remaining_qty = original_qty - partial_qty
-                    gross_partial = (tp1-entry)*partial_qty if direction == "LONG" else (entry-tp1)*partial_qty
+                    tp1_fill = tp1 * (1 - PAPER_SLIPPAGE_RATE if direction == "LONG" else 1 + PAPER_SLIPPAGE_RATE)
+                    gross_partial = (tp1_fill-entry)*partial_qty if direction == "LONG" else (entry-tp1_fill)*partial_qty
                     entry_fee_partial = entry*partial_qty*PAPER_FEE_RATE
-                    exit_fee_partial = tp1*partial_qty*PAPER_FEE_RATE
+                    exit_fee_partial = tp1_fill*partial_qty*PAPER_FEE_RATE
                     partial_pnl += gross_partial-entry_fee_partial-exit_fee_partial
                     partial_gross += gross_partial
                     partial_fees += entry_fee_partial + exit_fee_partial
@@ -855,6 +860,7 @@ def paper_close_open_trades():
                         "tp1_hit": True,
                         "tp1_candle_timestamp": int(candle["timestamp"]),
                         "remaining_quantity": remaining_qty,
+                        "notional_usdc": entry * remaining_qty,
                         "partial_pnl_usdc": partial_pnl,
                         "partial_gross_pnl_usdc": partial_gross,
                         "partial_fees_usdc": partial_fees,
@@ -981,7 +987,7 @@ def render_paper_trading_dashboard():
         f"Capital inicial: {PAPER_INITIAL_CAPITAL:.2f} USDC  ·  "
         f"Risco-alvo: {PAPER_RISK_PCT*100:.1f}%  ·  "
         f"Exposição máxima/operação: {PAPER_MAX_EXPOSURE_PCT*100:.0f}%  ·  "
-        f"Exposição aberta: {exposure:.2f} USDC  ·  Taxa estimada: {PAPER_FEE_RATE*100:.2f}% por lado"
+        f"Exposição aberta: {exposure:.2f} USDC  ·  Fee: {PAPER_FEE_RATE*100:.2f}%/lado · Slippage simulado: {PAPER_SLIPPAGE_RATE*100:.2f}%"
     )
 
     secondary_values = [
@@ -1057,7 +1063,7 @@ def render_paper_trading_dashboard():
         display = display.rename(columns={
             "exchange": "CORRETORA", "symbol": "ATIVO", "timeframe": "TF",
             "direction": "DIREÇÃO", "status": "STATUS", "opened_at": "ABERTURA",
-            "entry_price": "ENTRADA", "stop_loss": "STOP", "take_profit": "ALVO",
+            "entry_price": "ENTRADA", "stop_loss": "STOP", "take_profit_1": "TP1", "take_profit_2": "TP2", "take_profit": "ALVO FINAL",
             "quantity": "QTD", "notional_usdc": "EXPOSIÇÃO",
             "risk_amount": "RISCO", "exit_price": "SAÍDA",
             "exit_reason": "MOTIVO", "closed_at": "FECHAMENTO",
@@ -1069,11 +1075,11 @@ def render_paper_trading_dashboard():
             st.info("Nenhuma operação simulada aberta.")
         else:
             open_cols = ["CORRETORA", "ATIVO", "TF", "DIREÇÃO", "STATUS", "ABERTURA",
-                         "ENTRADA", "STOP", "ALVO", "EXPOSIÇÃO", "RISCO", "SCORE"]
+                         "ENTRADA", "STOP", "TP1", "TP2", "EXPOSIÇÃO", "RISCO", "SCORE"]
             open_table = display[display["STATUS"] == "OPEN"][open_cols].copy()
             st.table(
                 style_analytics_table(open_table, {
-                    "ENTRADA": format_price, "STOP": format_price, "ALVO": format_price,
+                    "ENTRADA": format_price, "STOP": format_price, "TP1": format_price, "TP2": format_price,
                     "EXPOSIÇÃO": "{:.2f}", "RISCO": "{:.3f}", "SCORE": "{:.0f}",
                 })
             )
