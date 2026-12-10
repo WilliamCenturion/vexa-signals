@@ -1,27 +1,34 @@
 # VEXA Signals
 
-### Hyperliquid Perpetuals · Structure Breakout · USDC
+### Multi-exchange Perpetual Scanner · USDT / USDC · Unified USDC Paper
 
-VEXA is a market scanner and paper-trading research dashboard for Hyperliquid perpetual markets. It is analytical only and does not submit live orders.
+VEXA is a public-market scanner and paper-trading research dashboard. It reads public linear perpetual markets from Hyperliquid, Binance USD-M, Bybit and OKX. It does not submit live orders.
 
-## Canonical strategy
+## Market coverage
 
-- **Trend:** 1H EMA 50 / EMA 200 alignment; price must confirm the trend.
-- **Entry:** 5M close breaking the high/low of the previous 20 fully closed candles.
-- **Participation:** relative volume (current closed candle volume / prior 20-candle average) must be at least 1.30x.
-- **Momentum:** RSI 14 avoids extreme exhaustion against the breakout.
-- **Volatility:** ATR 14 filters unusually quiet markets and oversized breakout candles.
-- **Stop:** beyond the recent 10-candle 5M structure with a 0.20 ATR buffer.
-- **Targets:** TP1 at 1R and TP2 at 2R.
+- Hyperliquid remains the canonical venue for the unified USDC Paper Trading ledger.
+- Binance USD-M, Bybit Linear and OKX USDT/USDC swaps are scanned as independent signal sources.
+- Only active linear perpetual contracts quoted in USDT or USDC are included.
+- Markets are ranked by 24-hour quote volume per venue; each venue can fail independently without stopping the others.
+- A token listed on multiple exchanges can produce separate venue-specific signals. These are not duplicate fills: prices, candles and liquidity differ by venue.
+- Scanner opportunities are persisted with their source exchange. Paper Trading remains limited to Hyperliquid because its current execution and candle-management model is Hyperliquid-specific.
 
-The breakout reference uses shifted highs/lows, so the signal candle is not included in its own breakout threshold. Only closed candles are analyzed.
+## Flexible signal engine
+
+The single strategy engine recognizes three setup families:
+
+- **Breakout:** closed 5M candle breaks the previous 12-candle high/low in the 1H trend direction.
+- **Pullback:** price tests the 5M EMA 21 area and reclaims EMA 9 in the 1H trend direction.
+- **Momentum continuation:** price resumes beyond EMA 9 with directional candle confirmation.
+
+Trend uses a more responsive 1H EMA 20/50 structure. RVOL, RSI, ATR and stop distance contribute to signal qualification and scoring without the former requirement for every strict breakout condition to align. Only closed candles are used.
 
 ## Architecture
 
-- `vexa_strategy.py`: indicators, trend, breakout, score, stop and targets.
-- `app.py`: Hyperliquid market data, scanner cards, Supabase persistence, unified Paper Trading and Analytics.
-- `supabase/migrations/20261210_reset_unified_structure_breakout.sql`: destructive reset of legacy records, removal of the parallel Momentum ledger, and schema update for one USDC Paper ledger.
-- `tests/test_vexa_strategy.py`: causal indicator / no-lookahead tests.
+- `vexa_strategy.py`: indicators, three setup families, scoring, stop and targets.
+- `market_data.py`: public CCXT adapters for Binance USD-M, Bybit Linear and OKX.
+- `app.py`: Hyperliquid native data, multi-exchange universe, scanner cards, Supabase persistence, Hyperliquid-only unified Paper Trading and Analytics.
+- `supabase/migrations/20261210_reset_unified_structure_breakout.sql`: reset of legacy records and unified USDC Paper schema.
 
 ## Paper Trading defaults
 
@@ -31,22 +38,22 @@ The breakout reference uses shifted highs/lows, so the signal candle is not incl
 - TP1: 50% position reduction; remaining 50% targets TP2.
 - Estimated taker fee: 0.05% per side.
 - Assumed adverse slippage: 0.03% per fill.
-- Funding is recorded as a field but historical funding accrual is not yet modeled; performance must be treated as provisional.
+- Paper Trading opens only Hyperliquid signals. Signals from other venues remain visible and are stored for analysis.
+- Historical funding accrual is not modeled; results are provisional.
 
-## Database reset
+## Configuration and limitations
 
-The reset migration is intentionally destructive. It clears `opportunities`, `paper_trades` and `paper_momentum_trades`, then drops the legacy Momentum table. Run it manually in the Supabase SQL Editor after deploying the matching app version. It does not delete the Supabase project or its credentials.
+- All exchange integrations use public endpoints; no exchange API keys are required.
+- Exchange API availability, rate limits, symbol coverage and reported 24h volume can differ.
+- USDT and USDC quote volumes are treated as approximately USD-equivalent for universe ranking; they are not summed across exchanges into one liquidity number.
+- Exchange-specific signals must be evaluated separately. Similar symbols across venues can have different contract specifications and fills.
 
 ## Testing
 
 ```bash
 python -m unittest discover -s tests -v
-python -m py_compile app.py vexa_strategy.py
+python -m py_compile app.py vexa_strategy.py market_data.py
 ```
-
-## Technology
-
-Python 3.11+, Streamlit, pandas, NumPy, Plotly, Requests, Supabase REST API and Hyperliquid public market data.
 
 ## Disclaimer
 
