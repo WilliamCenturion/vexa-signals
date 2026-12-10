@@ -1462,7 +1462,7 @@ def render_paper_trading_dashboard():
                 with filter_col2:
                     selected_timeframe = st.selectbox(
                         "Timeframe para análise", timeframes,
-                        index=timeframes.index("15m") if "15m" in timeframes else 0,
+                        index=0,
                         key="analytics_timeframe_filter",
                     )
 
