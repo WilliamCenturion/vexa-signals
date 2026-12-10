@@ -243,9 +243,6 @@ def get_candles(market):
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def get_chart_candles
-
-@st.cache_data(ttl=300, show_spinner=False)
 def get_chart_candles(exchange, symbol, chart_timeframe="15m", anchor_ms=None,
                       bars_before=None, bars_after=None):
     """Fetch closed candles from the selected exchange, anchored to a signal if requested."""
