@@ -9,6 +9,7 @@ import streamlit as st
 from streamlit_autorefresh import st_autorefresh
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
+from vexa_strategy import generate_signal, CONFIG as STRATEGY_CONFIG
 
 # Horário oficial de Brasília (UTC-3).
 BR_TZ = ZoneInfo("America/Sao_Paulo")
@@ -109,15 +110,15 @@ div[data-testid="stMetric"] { padding: 10px 12px; }
 
 BASE_HL = "https://api.hyperliquid.xyz/info"
 HEADERS = {"User-Agent": "VEXA-Signals", "Accept": "application/json"}
-TIMEFRAME = "15m"  # timeframe das novas operações simuladas
-SCANNER_CONTEXT_TIMEFRAME = "4h"
+TIMEFRAME = "5m"  # gatilho único do Structure Breakout
+SCANNER_CONTEXT_TIMEFRAME = "1h"
 CONFIRMATION_TIMEFRAME = "1h"
-ENTRY_TIMEFRAME = "15m"
+ENTRY_TIMEFRAME = "5m"
 MAX_MARKETS = 81
 MIN_VOLUME_USD = 10_000_000
 CANDLE_LIMIT = 500
-SL_ATR = 1.5
-TP_ATR = 3.0
+SL_ATR = 0.20
+TP_ATR = 2.0
 
 st.markdown(
     """
@@ -1842,599 +1843,77 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m, t
     return result
 
 def analyze_market(market):
-    # Multi-timeframe: 4H (macro), 1H (confirmação), 15M (setup e gatilho).
-    context_4h = add_indicators(get_recent_closed_candles(
-        market["exchange"], market["symbol"], "4h", 260
-    ))
-    context_1h = add_indicators(get_recent_closed_candles(
+    """Single VEXA Structure Breakout engine: 1H trend + closed 5M breakout."""
+    candles_1h = get_recent_closed_candles(
         market["exchange"], market["symbol"], "1h", 260
-    ))
-    trigger = add_indicators(get_recent_closed_candles(
-        market["exchange"], market["symbol"], "15m", 260
-    ))
-    if min(len(context_4h), len(context_1h), len(trigger)) < 205:
-        raise ValueError("Histórico insuficiente para análise 4H + 1H + 15M.")
-
-    macro = context_4h.iloc[-1]
-    confirm = context_1h.iloc[-1]
-    last = trigger.iloc[-1]
-    prev = trigger.iloc[-2]
-
-    price = float(last["close"])
-    atr = float(last["atr"])
-    atr_ref = float(prev["atr"]) if pd.notna(prev["atr"]) else atr
-    rsi = float(last["rsi"])
-    adx = float(last["adx"])
-    rvol = float(last["rvol"]) if pd.notna(last["rvol"]) else 0.0
-    plus_di = float(last["plus_di"])
-    minus_di = float(last["minus_di"])
-
-    def trend_state(row, require_ema200=False):
-        bullish = bool(row["ema_9"] > row["ema_21"] and row["close"] > row["ema_50"])
-        bearish = bool(row["ema_9"] < row["ema_21"] and row["close"] < row["ema_50"])
-        if require_ema200:
-            bullish = bullish and bool(row["ema_50"] > row["ema_200"] and row["close"] > row["ema_200"])
-            bearish = bearish and bool(row["ema_50"] < row["ema_200"] and row["close"] < row["ema_200"])
-        return bullish, bearish
-
-    # EMA 200 passa a validar a tendência macro (4H e 1H).
-    # O 15M continua responsável pelo setup e gatilho de entrada.
-    bull_4h, bear_4h = trend_state(macro, require_ema200=True)
-    bull_1h, bear_1h = trend_state(confirm, require_ema200=True)
-    bull_15m, bear_15m = trend_state(last)
-
-    ema9 = float(last["ema_9"])
-    ema21 = float(last["ema_21"])
-    prev_ema9 = float(prev["ema_9"])
-    prev_ema21 = float(prev["ema_21"])
-
-    long_pullback_touch = (
-        float(last["low"]) <= ema9 + 0.15 * atr_ref
-        or float(last["low"]) <= ema21 + 0.20 * atr_ref
-        or float(prev["low"]) <= prev_ema9 + 0.15 * atr_ref
-        or float(prev["low"]) <= prev_ema21 + 0.20 * atr_ref
     )
-    short_pullback_touch = (
-        float(last["high"]) >= ema9 - 0.15 * atr_ref
-        or float(last["high"]) >= ema21 - 0.20 * atr_ref
-        or float(prev["high"]) >= prev_ema9 - 0.15 * atr_ref
-        or float(prev["high"]) >= prev_ema21 - 0.20 * atr_ref
+    candles_5m = get_recent_closed_candles(
+        market["exchange"], market["symbol"], "5m", 260
+    )
+    signal_data = generate_signal(
+        symbol=market["symbol"],
+        candles_1h=candles_1h,
+        candles_5m=candles_5m,
+        volume_24h_usd=float(market.get("volume_24h_usd", 0)),
+        funding_rate=market.get("funding_rate"),
+        cfg=STRATEGY_CONFIG,
     )
 
-    candle_range = max(0.0, float(last["high"]) - float(last["low"]))
-    candle_range_atr = candle_range / atr_ref if atr_ref > 0 else np.inf
-    ema9_distance_atr = abs(price - ema9) / atr_ref if atr_ref > 0 else np.inf
-    ema21_distance_atr = abs(price - ema21) / atr_ref if atr_ref > 0 else np.inf
-    candle_position = (
-        (price - float(last["low"])) / candle_range
-        if candle_range > 0 else 0.5
-    )
-    bullish_close = price > float(last["open"]) and price > ema9 and candle_position >= 0.50
-    bearish_close = price < float(last["open"]) and price < ema9 and candle_position <= 0.50
-    not_chasing = (
-        candle_range_atr <= 1.90
-        and ema9_distance_atr <= 1.05
-        and ema21_distance_atr <= 1.55
+    last_5m = candles_5m.iloc[-1]
+    last_1h = candles_1h.iloc[-1]
+    trend_1h = (
+        "ALTA" if float(last_1h["ema_50"]) > float(last_1h["ema_200"])
+        and float(last_1h["close"]) > float(last_1h["ema_50"])
+        else "BAIXA" if float(last_1h["ema_50"]) < float(last_1h["ema_200"])
+        and float(last_1h["close"]) < float(last_1h["ema_50"])
+        else "LATERAL"
     )
 
-    # Sensibilidade moderada: aceita força/fluxo em formação sem dispensar candle e pullback.
-    trend_strength = adx >= 15
-    long_directional = plus_di > minus_di or rsi >= 53
-    short_directional = minus_di > plus_di or rsi <= 47
-    long_momentum = 50 <= rsi <= 68
-    short_momentum = 32 <= rsi <= 50
-    volume_ok = rvol >= 0.75
-
-    long_trigger = bool(
-        price > ema9 and (ema9 >= ema21 or price > float(last["ema_50"]))
-        and (bullish_close or price > float(prev["close"]))
-        and (long_pullback_touch or price > float(prev["high"]))
-    )
-    short_trigger = bool(
-        price < ema9 and (ema9 <= ema21 or price < float(last["ema_50"]))
-        and (bearish_close or price < float(prev["close"]))
-        and (short_pullback_touch or price < float(prev["low"]))
-    )
-
-    # Pontuação graduada: 4H=30, 1H=25, contexto 15M=15,
-    # gatilho 15M=15, momentum=5, ADX=4, RVOL=3, DI=3.
-    score_long = (
-        (30 if bull_4h else 0)
-        + (25 if bull_1h else 0)
-        + (15 if bull_15m else 0)
-        + (15 if long_trigger else 0)
-        + (5 if long_momentum else 0)
-        + (4 if trend_strength else 0)
-        + (3 if volume_ok else 0)
-        + (3 if long_directional else 0)
-    )
-    score_short = (
-        (30 if bear_4h else 0)
-        + (25 if bear_1h else 0)
-        + (15 if bear_15m else 0)
-        + (15 if short_trigger else 0)
-        + (5 if short_momentum else 0)
-        + (4 if trend_strength else 0)
-        + (3 if volume_ok else 0)
-        + (3 if short_directional else 0)
-    )
-
-    # Um timeframe macro alinhado pode sustentar o contexto, desde que
-    # 4H e 1H não estejam simultaneamente contra a direção. Score mínimo 62.
-    long_confirmed = long_trigger
-    short_confirmed = short_trigger
-
-    signal = "AGUARDAR"
-    direction_score = max(score_long, score_short)
-    setup_type = "SEM SETUP"
-    if long_confirmed and score_long > score_short:
-        signal, direction_score = "LONG", score_long
-        setup_type = "CONFLUÊNCIA MTF + PULLBACK"
-    elif short_confirmed and score_short > score_long:
-        signal, direction_score = "SHORT", score_short
-        setup_type = "CONFLUÊNCIA MTF + PULLBACK"
-
-    opportunity = "SEM SINAL"
-    if signal in ("LONG", "SHORT"):
-        opportunity = "CONFIRMADO"
-    elif not not_chasing and direction_score >= 45:
-        opportunity = "BLOQUEADO — ENTRADA ESTICADA"
-        setup_type = "ANTI-FOMO"
-    elif direction_score >= 45:
-        opportunity = "EM FORMAÇÃO"
-
-    # Filtro de espaço até a próxima estrutura contrária.
-    # Usa pivôs 15M confirmados (duas velas à esquerda e à direita),
-    # evitando considerar como pivô a própria vela de sinal ainda em formação.
-    recent = trigger.tail(60).reset_index(drop=True)
-    pivot_highs, pivot_lows = [], []
-    for i in range(2, len(recent) - 2):
-        left_highs = recent["high"].iloc[i - 2:i]
-        right_highs = recent["high"].iloc[i + 1:i + 3]
-        left_lows = recent["low"].iloc[i - 2:i]
-        right_lows = recent["low"].iloc[i + 1:i + 3]
-        pivot_high = float(recent["high"].iloc[i])
-        pivot_low = float(recent["low"].iloc[i])
-        if pivot_high > float(left_highs.max()) and pivot_high >= float(right_highs.max()):
-            if pivot_high > price:
-                pivot_highs.append(pivot_high)
-        if pivot_low < float(left_lows.min()) and pivot_low <= float(right_lows.min()):
-            if pivot_low < price:
-                pivot_lows.append(pivot_low)
-
-    nearest_resistance = min(pivot_highs) if pivot_highs else np.nan
-    nearest_support = max(pivot_lows) if pivot_lows else np.nan
-    room_to_obstacle_atr = np.nan
-    structure_room_ok = None
-    stop_distance_ok = None
-
-    # Stop estrutural no timeframe de entrada (15M):
-    # usa extremos das últimas 12 velas fechadas, com buffer de 0,25 ATR.
-    # O alvo mantém relação risco/retorno de 1:1,5 calculada sobre o stop real.
-    entry = sl = tp = np.nan
-    if signal in ("LONG", "SHORT") and atr > 0 and np.isfinite(atr):
-        structure = trigger.tail(12)
-        if len(structure) == 12:
-            if signal == "LONG":
-                structural_low = float(structure["low"].min())
-                candidate_sl = structural_low - 0.25 * atr
-                risk_distance = price - candidate_sl
-                risk_atr = risk_distance / atr if atr > 0 else np.inf
-                stop_distance_ok = bool(np.isfinite(candidate_sl) and 0.25 <= risk_atr <= 3.50)
-                target_distance = 1.25 * risk_distance
-                room_ok = True
-                if np.isfinite(nearest_resistance):
-                    room_to_obstacle_atr = (nearest_resistance - price) / atr
-                structure_room_ok = bool(room_ok)
-                if stop_distance_ok and room_ok:
-                    entry = price
-                    sl = candidate_sl
-                    tp = entry + target_distance
-                elif stop_distance_ok and not room_ok:
-                    signal = "AGUARDAR"
-                    opportunity = "BLOQUEADO — ESPAÇO INSUFICIENTE"
-                    setup_type = "RESISTÊNCIA PRÓXIMA DO ALVO"
-            elif signal == "SHORT":
-                structural_high = float(structure["high"].max())
-                candidate_sl = structural_high + 0.25 * atr
-                risk_distance = candidate_sl - price
-                risk_atr = risk_distance / atr if atr > 0 else np.inf
-                stop_distance_ok = bool(np.isfinite(candidate_sl) and 0.25 <= risk_atr <= 3.50)
-                target_distance = 1.25 * risk_distance
-                room_ok = True
-                if np.isfinite(nearest_support):
-                    room_to_obstacle_atr = (price - nearest_support) / atr
-                structure_room_ok = bool(room_ok)
-                if stop_distance_ok and room_ok:
-                    entry = price
-                    sl = candidate_sl
-                    tp = entry - target_distance
-                elif stop_distance_ok and not room_ok:
-                    signal = "AGUARDAR"
-                    opportunity = "BLOQUEADO — ESPAÇO INSUFICIENTE"
-                    setup_type = "SUPORTE PRÓXIMO DO ALVO"
-
-    # Sem estrutura válida, não publicar um sinal confirmado com níveis inválidos.
-    if signal in ("LONG", "SHORT") and not (
-        np.isfinite(entry) and np.isfinite(sl) and np.isfinite(tp)
-    ):
-        signal = "AGUARDAR"
-        opportunity = "EM FORMAÇÃO"
-        setup_type = "STOP FORA DA FAIXA ATR OU ESTRUTURA INDISPONÍVEL"
-        direction_score = max(score_long, score_short)
-
-    # Diagnóstico da direção mais forte, mesmo quando ainda não existe entrada.
-    diagnostic_direction = "LONG" if score_long >= score_short else "SHORT"
-    if diagnostic_direction == "LONG":
-        macro_aligned = bool(bull_4h and bull_1h)
-        trend_15m_aligned = bool(bull_15m)
-        pullback_ok = bool(long_pullback_touch)
-        candle_ok = bool(bullish_close)
-        directional_ok = bool(long_directional)
-        momentum_ok = bool(long_momentum)
-        opposite_obstacle = "resistência"
+    if signal_data:
+        direction = signal_data["direction"]
+        entry = float(signal_data["preco_entrada"])
+        stop = float(signal_data["stop_loss"])
+        tp1 = float(signal_data["take_profit_1"])
+        tp2 = float(signal_data["take_profit_2"])
+        score = int(signal_data["score_confluencia"])
+        reason = signal_data["motivo_sinal"]
+        signal = direction
+        status = "CONFIRMADO"
     else:
-        macro_aligned = bool(bear_4h and bear_1h)
-        trend_15m_aligned = bool(bear_15m)
-        pullback_ok = bool(short_pullback_touch)
-        candle_ok = bool(bearish_close)
-        directional_ok = bool(short_directional)
-        momentum_ok = bool(short_momentum)
-        opposite_obstacle = "suporte"
-
-    diagnostic_checks = [
-        ("Confluência macro 4H + 1H", macro_aligned, "contexto"),
-        ("Tendência 15M alinhada", trend_15m_aligned, "contexto"),
-        ("Retração nas EMAs", pullback_ok, "contexto"),
-        ("Fechamento do candle a favor", candle_ok, "contexto"),
-        ("ADX >= 15", bool(trend_strength), "pontuação"),
-        ("DI na direção do sinal", directional_ok, "pontuação"),
-        ("Preço sem extensão excessiva", bool(not_chasing), "contexto"),
-        ("RSI na faixa de momentum", momentum_ok, "pontuação"),
-        ("RVOL >= 0,75x", bool(volume_ok), "pontuação"),
-        ("Score >= 62", bool((score_long if diagnostic_direction == "LONG" else score_short) >= 62), "obrigatório"),
-    ]
-    if structure_room_ok is not None:
-        diagnostic_checks.append((f"Espaço até {opposite_obstacle}", structure_room_ok, "contexto"))
-    if stop_distance_ok is not None:
-        diagnostic_checks.append(("Stop estrutural entre 0,40 e 2,80 ATR", stop_distance_ok, "obrigatório"))
-
-    diagnostic_blockers = [
-        name for name, passed, requirement in diagnostic_checks
-        if requirement == "obrigatório" and not passed
-    ]
-    if signal == "AGUARDAR" and opportunity == "BLOQUEADO — ESPAÇO INSUFICIENTE":
-        if not any(opposite_obstacle in item for item in diagnostic_blockers):
-            diagnostic_blockers.append(f"Pouco espaço até {opposite_obstacle} para alcançar 1,25R")
-    if signal == "AGUARDAR" and "STOP FORA" in setup_type:
-        diagnostic_blockers.append("Stop estrutural fora da faixa ATR ou indisponível")
-    if not diagnostic_blockers and signal == "AGUARDAR":
-        diagnostic_blockers.append("Confluência parcial: aguardar novo candle fechado de 15M")
-
-    trigger_5m = pd.DataFrame()
-    try:
-        trigger_5m = add_indicators(get_recent_closed_candles(
-            market["exchange"], market["symbol"], "5m", 260
-        ))
-        momentum = analyze_momentum_continuation(market, context_4h, context_1h, trigger, trigger_5m)
-    except Exception as momentum_error:
-        momentum = {
-            "momentum_status": "INDISPONÍVEL",
-            "momentum_direction": "—",
-            "momentum_score": 0,
-            "momentum_setup_type": "—",
-            "momentum_reason": f"Falha isolada no motor Momentum: {str(momentum_error)[:180]}",
-            "momentum_entry": np.nan,
-            "momentum_stop_loss": np.nan,
-            "momentum_take_profit": np.nan,
-            "momentum_candle_timestamp": np.nan,
-            "momentum_breakout_level": np.nan,
-            "momentum_rvol_5m": np.nan,
-            "momentum_adx_5m": np.nan,
-            "momentum_context_1h": "LATERAL",
-        }
-
-    # Camada antecipada de rejeição EMA 9/21 em 5M.
-    # É apenas PRÉ-SINAL visual: nunca alimenta a lista de ordens Paper.
-    early = {
-        "early_signal_status": "SEM PRÉ-SINAL",
-        "early_signal_direction": "—",
-        "early_signal_score": 0,
-        "early_signal_setup": "—",
-        "early_signal_trigger": np.nan,
-        "early_signal_invalidation": np.nan,
-        "early_signal_reason": "Aguardando rejeição de EMA no candle fechado de 5M.",
-        "early_signal_timestamp": np.nan,
-    }
-    if len(trigger_5m) >= 205:
-        e5 = trigger_5m.iloc[-1]
-        p5 = trigger_5m.iloc[-2]
-        e_open = float(e5["open"])
-        e_high = float(e5["high"])
-        e_low = float(e5["low"])
-        e_close = float(e5["close"])
-        e_atr = float(e5["atr"])
-        e_ema9 = float(e5["ema_9"])
-        e_ema21 = float(e5["ema_21"])
-        e_rsi = float(e5["rsi"])
-        e_adx = float(e5["adx"])
-        e_plus = float(e5["plus_di"])
-        e_minus = float(e5["minus_di"])
-        e_rvol = float(e5["rvol"]) if pd.notna(e5["rvol"]) else 0.0
-        e_range = max(e_high - e_low, 0.0)
-        upper_wick = e_high - max(e_open, e_close)
-        lower_wick = min(e_open, e_close) - e_low
-        upper_ratio = upper_wick / e_range if e_range > 0 else 0.0
-        lower_ratio = lower_wick / e_range if e_range > 0 else 0.0
-        prev_rsi = float(p5["rsi"])
-        near_short_ema = (
-            e_high >= e_ema9 - 0.25 * e_atr
-            or e_high >= e_ema21 - 0.20 * e_atr
-        ) if e_atr > 0 else False
-        near_long_ema = (
-            e_low <= e_ema9 + 0.25 * e_atr
-            or e_low <= e_ema21 + 0.20 * e_atr
-        ) if e_atr > 0 else False
-        short_rejection = bool(
-            near_short_ema and e_close < e_ema9
-            and (e_close < e_open or upper_ratio >= 0.28)
-            and e_close <= e_low + 0.58 * e_range
-        )
-        long_rejection = bool(
-            near_long_ema and e_close > e_ema9
-            and (e_close > e_open or lower_ratio >= 0.28)
-            and e_close >= e_high - 0.58 * e_range
-        )
-        short_veto = bool(bull_4h and bull_1h)
-        long_veto = bool(bear_4h and bear_1h)
-        e_bear15 = bear_15m
-        e_bull15 = bull_15m
-        e_short_score = (
-            (30 if short_rejection else 0)
-            + (15 if e_close < e_ema9 and e_ema9 <= e_ema21 else 8 if e_close < e_ema9 else 0)
-            + (10 if e_minus > e_plus else 0)
-            + (10 if e_rsi <= 50 or e_rsi < prev_rsi else 0)
-            + (10 if e_bear15 else 0)
-            + (8 if bear_1h else 0)
-            + (5 if bear_4h else 0)
-            + (5 if e_adx >= 12 else 0)
-            + (5 if e_rvol >= 0.45 else 0)
-        )
-        e_long_score = (
-            (30 if long_rejection else 0)
-            + (15 if e_close > e_ema9 and e_ema9 >= e_ema21 else 8 if e_close > e_ema9 else 0)
-            + (10 if e_plus > e_minus else 0)
-            + (10 if e_rsi >= 50 or e_rsi > prev_rsi else 0)
-            + (10 if e_bull15 else 0)
-            + (8 if bull_1h else 0)
-            + (5 if bull_4h else 0)
-            + (5 if e_adx >= 12 else 0)
-            + (5 if e_rvol >= 0.45 else 0)
-        )
-        e_not_stretched = bool(
-            e_atr > 0 and e_range <= 2.5 * e_atr
-            and abs(e_close - e_ema9) <= 1.8 * e_atr
-        )
-        if short_rejection and not short_veto and e_not_stretched and e_short_score >= 55:
-            early.update({
-                "early_signal_status": "PRÉ-SINAL",
-                "early_signal_direction": "SHORT",
-                "early_signal_score": int(e_short_score),
-                "early_signal_setup": "REJEIÇÃO EMA 9/21 · SHORT",
-                "early_signal_trigger": e_low,
-                "early_signal_invalidation": e_high + 0.15 * e_atr,
-                "early_signal_reason": "Rejeição 5M em EMA 9/21; gatilho na perda da mínima do candle. Não é entrada confirmada.",
-                "early_signal_timestamp": int(e5["timestamp"]),
-            })
-        elif long_rejection and not long_veto and e_not_stretched and e_long_score >= 55:
-            early.update({
-                "early_signal_status": "PRÉ-SINAL",
-                "early_signal_direction": "LONG",
-                "early_signal_score": int(e_long_score),
-                "early_signal_setup": "REJEIÇÃO EMA 9/21 · LONG",
-                "early_signal_trigger": e_high,
-                "early_signal_invalidation": e_low - 0.15 * e_atr,
-                "early_signal_reason": "Rejeição 5M em EMA 9/21; gatilho no rompimento da máxima do candle. Não é entrada confirmada.",
-                "early_signal_timestamp": int(e5["timestamp"]),
-            })
-
-        # Segundo setup antecipado: continuação macro + rompimento de estrutura.
-        # Não depende de toque/rejeição nas EMAs; procura o nível que o usuário
-        # pode antecipar manualmente ao ler a tendência macro.
-        structure5 = trigger_5m.iloc[-13:-1].copy()
-        if len(structure5) >= 8 and e_atr > 0:
-            structure_low = float(structure5["low"].min())
-            structure_high = float(structure5["high"].max())
-            bearish_macro = bool((bear_4h or bear_1h) and not (bull_4h and bull_1h))
-            bullish_macro = bool((bull_4h or bull_1h) and not (bear_4h and bear_1h))
-            short_structure_distance = (e_close - structure_low) / e_atr
-            long_structure_distance = (structure_high - e_close) / e_atr
-            short_structure_triggered = bool(
-                e_close < structure_low and abs(short_structure_distance) <= 0.45
-            )
-            long_structure_triggered = bool(
-                e_close > structure_high and abs(long_structure_distance) <= 0.45
-            )
-            short_structure_near = bool(
-                0 <= short_structure_distance <= 1.25
-            )
-            long_structure_near = bool(
-                0 <= long_structure_distance <= 1.25
-            )
-            short_structure_score = (
-                (24 if bear_4h else 0)
-                + (20 if bear_1h else 0)
-                + (12 if bear_15m else 0)
-                + (12 if e_ema9 < e_ema21 else 0)
-                + (8 if e_close < e_ema21 else 0)
-                + (8 if e_minus > e_plus else 0)
-                + (6 if e_rsi < 50 else 0)
-                + (5 if e_adx >= 12 else 0)
-                + (5 if e_rvol >= 0.45 else 0)
-            )
-            long_structure_score = (
-                (24 if bull_4h else 0)
-                + (20 if bull_1h else 0)
-                + (12 if bull_15m else 0)
-                + (12 if e_ema9 > e_ema21 else 0)
-                + (8 if e_close > e_ema21 else 0)
-                + (8 if e_plus > e_minus else 0)
-                + (6 if e_rsi > 50 else 0)
-                + (5 if e_adx >= 12 else 0)
-                + (5 if e_rvol >= 0.45 else 0)
-            )
-            if (
-                bearish_macro and not short_veto
-                and (short_structure_near or short_structure_triggered)
-                and short_structure_score >= 55
-                and short_structure_score > int(early.get("early_signal_score", 0))
-            ):
-                early.update({
-                    "early_signal_status": "GATILHO ATIVADO" if short_structure_triggered else "PRÉ-SINAL",
-                    "early_signal_direction": "SHORT",
-                    "early_signal_score": int(short_structure_score),
-                    "early_signal_setup": "CONTINUAÇÃO MACRO · ROMPIMENTO 5M · SHORT",
-                    "early_signal_trigger": structure_low,
-                    "early_signal_invalidation": structure_high + 0.15 * e_atr,
-                    "early_signal_reason": (
-                        "Preço perdeu o suporte estrutural de 5M alinhado à tendência macro. "
-                        "Gatilho já atravessado; avaliar distância/risco antes de qualquer entrada."
-                        if short_structure_triggered else
-                        "Tendência macro baixista com suporte 5M próximo. Gatilho antecipado na perda do suporte; não é entrada confirmada."
-                    ),
-                    "early_signal_timestamp": int(e5["timestamp"]),
-                })
-            elif (
-                bullish_macro and not long_veto
-                and (long_structure_near or long_structure_triggered)
-                and long_structure_score >= 55
-                and long_structure_score > int(early.get("early_signal_score", 0))
-            ):
-                early.update({
-                    "early_signal_status": "GATILHO ATIVADO" if long_structure_triggered else "PRÉ-SINAL",
-                    "early_signal_direction": "LONG",
-                    "early_signal_score": int(long_structure_score),
-                    "early_signal_setup": "CONTINUAÇÃO MACRO · ROMPIMENTO 5M · LONG",
-                    "early_signal_trigger": structure_high,
-                    "early_signal_invalidation": structure_low - 0.15 * e_atr,
-                    "early_signal_reason": (
-                        "Preço rompeu a resistência estrutural de 5M alinhada à tendência macro. "
-                        "Gatilho já atravessado; avaliar distância/risco antes de qualquer entrada."
-                        if long_structure_triggered else
-                        "Tendência macro altista com resistência 5M próxima. Gatilho antecipado no rompimento da resistência; não é entrada confirmada."
-                    ),
-                    "early_signal_timestamp": int(e5["timestamp"]),
-                })
-
-    if signal == "AGUARDAR" and early["early_signal_status"] in ("PRÉ-SINAL", "GATILHO ATIVADO"):
-        opportunity = early["early_signal_status"]
-        setup_type = early["early_signal_setup"]
-        direction_score = max(direction_score, early["early_signal_score"])
-
-    # Níveis operacionais do pré-sinal: apenas planejamento visual.
-    # O status permanece PRÉ-SINAL/GATILHO ATIVADO e não alimenta o Paper Trading.
-    early.update({
-        "early_signal_entry": np.nan,
-        "early_signal_stop_loss": np.nan,
-        "early_signal_take_profit": np.nan,
-        "early_signal_risk_reward": np.nan,
-        "early_signal_entry_type": "—",
-        "early_signal_plan_status": "SEM PLANO",
-    })
-    early_direction = str(early.get("early_signal_direction", "—"))
-    early_status = str(early.get("early_signal_status", ""))
-    early_trigger = float(early.get("early_signal_trigger", np.nan))
-    early_stop = float(early.get("early_signal_invalidation", np.nan))
-    early_atr = float(e5["atr"]) if len(trigger_5m) >= 205 else np.nan
-
-    if (
-        early_status in ("PRÉ-SINAL", "GATILHO ATIVADO")
-        and early_direction in ("LONG", "SHORT")
-        and np.isfinite(early_trigger) and np.isfinite(early_stop)
-        and np.isfinite(early_atr) and early_atr > 0
-    ):
-        # Antes do rompimento, entrada no nível-gatilho; depois dele,
-        # usa o fechamento 5M para não sugerir ordem atrasada.
-        if early_status == "GATILHO ATIVADO":
-            plan_entry = float(e5["close"])
-            plan_entry_type = "MERCADO · GATILHO ATIVADO"
-        else:
-            plan_entry = early_trigger
-            plan_entry_type = "ORDEM STOP · NÍVEL-GATILHO"
-
-        plan_risk = (
-            early_stop - plan_entry if early_direction == "SHORT"
-            else plan_entry - early_stop
-        )
-        plan_risk_atr = plan_risk / early_atr if early_atr > 0 else np.inf
-
-        if np.isfinite(plan_risk) and plan_risk > 0 and 0.20 <= plan_risk_atr <= 2.50:
-            plan_target_distance = 1.5 * plan_risk
-            plan_obstacle = nearest_support if early_direction == "SHORT" else nearest_resistance
-            if np.isfinite(plan_obstacle):
-                available_room = (
-                    plan_entry - plan_obstacle - 0.10 * early_atr
-                    if early_direction == "SHORT"
-                    else plan_obstacle - plan_entry - 0.10 * early_atr
-                )
-                plan_target_distance = min(plan_target_distance, available_room)
-
-            if plan_target_distance >= 0.85 * plan_risk:
-                plan_target = (
-                    plan_entry - plan_target_distance
-                    if early_direction == "SHORT"
-                    else plan_entry + plan_target_distance
-                )
-                early.update({
-                    "early_signal_entry": plan_entry,
-                    "early_signal_stop_loss": early_stop,
-                    "early_signal_take_profit": plan_target,
-                    "early_signal_risk_reward": plan_target_distance / plan_risk,
-                    "early_signal_entry_type": plan_entry_type,
-                    "early_signal_plan_status": "PLANO VÁLIDO",
-                })
-                if early_status == "GATILHO ATIVADO":
-                    early["early_signal_reason"] = (
-                        "Gatilho estrutural atravessado. Entrada calculada no último fechamento 5M; "
-                        "revalidar o preço atual antes de executar."
-                    )
-            else:
-                early["early_signal_plan_status"] = "ESPAÇO INSUFICIENTE ATÉ A ESTRUTURA"
-        else:
-            early["early_signal_plan_status"] = "RISCO DO STOP FORA DA FAIXA"
-
-
+        entry = stop = tp1 = tp2 = np.nan
+        score = 0
+        reason = "Sem rompimento válido com tendência, volume e volatilidade confirmados."
+        signal = "AGUARDAR"
+        status = "SEM SINAL"
 
     return {
         **market,
-        **momentum,
-        **early,
-        "diagnostic_direction": diagnostic_direction,
-        "diagnostic_checks": " | ".join(
-            f'{"OK" if passed else "PENDENTE"}: {name} ({requirement})'
-            for name, passed, requirement in diagnostic_checks
-        ),
-        "diagnostic_blockers": "; ".join(diagnostic_blockers),
         "signal": signal,
-        "opportunity_status": opportunity,
-        "setup_type": setup_type,
-        "signal_score": int(direction_score),
-        "score_long": int(score_long),
-        "score_short": int(score_short),
+        "opportunity_status": status,
+        "setup_type": "STRUCTURE BREAKOUT" if signal_data else "AGUARDAR",
+        "signal_score": score,
+        "score_long": score if signal == "LONG" else 0,
+        "score_short": score if signal == "SHORT" else 0,
         "entry": entry,
-        "stop_loss": sl,
-        "take_profit": tp,
-        "atr": atr,
-        "ema9_distance_atr": float(ema9_distance_atr),
-        "ema21_distance_atr": float(ema21_distance_atr),
-        "candle_range_atr": float(candle_range_atr),
-        "room_to_obstacle_atr": float(room_to_obstacle_atr) if np.isfinite(room_to_obstacle_atr) else np.nan,
-        "risk_reward": "1:1.5 (estrutural)" if signal in ("LONG", "SHORT") else "—",
-        "rsi": rsi, "adx": adx, "rvol": rvol,
-        "context_15m": "ALTA" if bull_15m else ("BAIXA" if bear_15m else "LATERAL"),
-        "context_1h": "ALTA" if bull_1h else ("BAIXA" if bear_1h else "LATERAL"),
-        "context_4h": "ALTA" if bull_4h else ("BAIXA" if bear_4h else "LATERAL"),
-        "candle_timestamp": int(last["timestamp"]),
+        "stop_loss": stop,
+        "take_profit": tp2,
+        "take_profit_1": tp1,
+        "take_profit_2": tp2,
+        "atr": float(signal_data["atr"]) if signal_data else float(last_5m.get("atr", np.nan)),
+        "rsi": float(signal_data["rsi"]) if signal_data else np.nan,
+        "adx": np.nan,
+        "rvol": float(signal_data["rvol"]) if signal_data else np.nan,
+        "context_4h": "—",
+        "context_1h": trend_1h,
+        "context_15m": "5M ROMPIMENTO" if signal_data else "AGUARDANDO",
+        "diagnostic_direction": "—",
+        "diagnostic_checks": reason,
+        "diagnostic_blockers": reason,
+        "risk_reward": "1:1 / 1:2" if signal_data else "—",
+        "candle_timestamp": int(signal_data["timestamp"]) if signal_data else int(last_5m["timestamp"]),
+        "strategy_reason": reason,
+        "strategy": "STRUCTURE_BREAKOUT",
+        "margin_currency": "USDC",
     }
 
 
