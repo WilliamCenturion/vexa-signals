@@ -2366,6 +2366,11 @@ def analyze_market(market):
                     "early_signal_timestamp": int(e5["timestamp"]),
                 })
 
+    if signal == "AGUARDAR" and early["early_signal_status"] in ("PRÉ-SINAL", "GATILHO ATIVADO"):
+        opportunity = early["early_signal_status"]
+        setup_type = early["early_signal_setup"]
+        direction_score = max(direction_score, early["early_signal_score"])
+
     # Confirmação tática unificada: rejeição 5M fechada já pode ser operacional
     # quando contexto, stop, alvo e distância de risco são válidos.
     # Continuação estrutural só entra quando o rompimento foi efetivamente ativado.
