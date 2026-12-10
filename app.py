@@ -833,16 +833,12 @@ def paper_close_open_trades():
             for candle in future.sort_values("timestamp").to_dict("records"):
                 high, low = float(candle["high"]), float(candle["low"])
                 hit_stop = low <= current_stop if direction == "LONG" else high >= current_stop
+                hit_tp1 = high >= tp1 if direction == "LONG" else low <= tp1
                 hit_tp2 = high >= tp2 if direction == "LONG" else low <= tp2
                 if hit_stop:  # conservative assumption when stop and target overlap in one candle
                     exit_price = current_stop * (1 - PAPER_SLIPPAGE_RATE if direction == "LONG" else 1 + PAPER_SLIPPAGE_RATE)
                     exit_reason = "BE" if tp1_hit else "SL"
                     break
-                if hit_tp2:
-                    exit_price = tp2 * (1 - PAPER_SLIPPAGE_RATE if direction == "LONG" else 1 + PAPER_SLIPPAGE_RATE)
-                    exit_reason = "TP2"
-                    break
-                hit_tp1 = high >= tp1 if direction == "LONG" else low <= tp1
                 if not tp1_hit and hit_tp1:
                     partial_qty = original_qty * 0.5
                     remaining_qty = original_qty - partial_qty
@@ -869,7 +865,14 @@ def paper_close_open_trades():
                         "partial_fees_usdc": partial_fees,
                         "stop_loss": current_stop,
                     }
-                    # TP1 is processed once; subsequent candles manage the runner.
+                    # If the same candle also reaches TP2, apply TP1 first and then close the runner.
+                    if hit_tp2:
+                        exit_price = tp2 * (1 - PAPER_SLIPPAGE_RATE if direction == "LONG" else 1 + PAPER_SLIPPAGE_RATE)
+                        exit_reason = "TP2"
+                    break
+                if hit_tp2:
+                    exit_price = tp2 * (1 - PAPER_SLIPPAGE_RATE if direction == "LONG" else 1 + PAPER_SLIPPAGE_RATE)
+                    exit_reason = "TP2"
                     break
 
             if partial_update:
