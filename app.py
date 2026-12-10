@@ -274,7 +274,7 @@ def get_chart_candles(exchange, symbol, chart_timeframe="15m", anchor_ms=None,
         .reset_index(drop=True)
     )
     # Do not plot the still-forming candle.
-    current_open = (now_ms // interval_ms) * interval_ms
+    current_open = (now_ms // candle_interval_ms) * candle_interval_ms
     candles = candles[candles["timestamp"] < current_open].copy()
     if anchor_ms is not None:
         candles = candles[
@@ -1043,12 +1043,12 @@ def get_paper_management_candles(exchange, symbol, signal_candle_timestamp, time
     """
     if exchange != "Hyperliquid":
         raise ValueError("Exchange não suportada no gerenciamento Paper Trading.")
-    interval_ms = {"5m": 5 * 60 * 1000, "15m": 15 * 60 * 1000}.get(str(timeframe))
-    if interval_ms is None:
+    signal_interval_ms = {"5m": 5 * 60 * 1000, "15m": 15 * 60 * 1000}.get(str(timeframe))
+    if signal_interval_ms is None:
         raise ValueError(f"Timeframe Paper não suportado: {timeframe}")
-    scanner_interval_ms = interval_ms
+    candle_interval_ms = 5 * 60 * 1000
     now_ms = int(time.time() * 1000)
-    start_ms = int(signal_candle_timestamp) + scanner_interval_ms
+    start_ms = int(signal_candle_timestamp) + signal_interval_ms
 
     if start_ms >= now_ms:
         return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume"])
