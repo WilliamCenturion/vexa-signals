@@ -1,74 +1,53 @@
-
 # VEXA Signals
 
-### Cryptocurrency Market Intelligence & Trading Signal Scanner
+### Hyperliquid Perpetuals · Structure Breakout · USDC
 
-VEXA Signals is a Python-based cryptocurrency market scanner designed to identify potential trading opportunities using real-time market data from the Hyperliquid API.
+VEXA is a market scanner and paper-trading research dashboard for Hyperliquid perpetual markets. It is analytical only and does not submit live orders.
 
-The project combines technical indicators, market volume analysis and trend confirmation to generate LONG and SHORT signals through a custom dashboard.
+## Canonical strategy
 
-## Features
+- **Trend:** 1H EMA 50 / EMA 200 alignment; price must confirm the trend.
+- **Entry:** 5M close breaking the high/low of the previous 20 fully closed candles.
+- **Participation:** relative volume (current closed candle volume / prior 20-candle average) must be at least 1.30x.
+- **Momentum:** RSI 14 avoids extreme exhaustion against the breakout.
+- **Volatility:** ATR 14 filters unusually quiet markets and oversized breakout candles.
+- **Stop:** beyond the recent 10-candle 5M structure with a 0.20 ATR buffer.
+- **Targets:** TP1 at 1R and TP2 at 2R.
 
-- Hyperliquid API integration
-- Automated cryptocurrency market scanning
-- EMA 9, 21, 50 and 200
-- RSI (14) analysis
-- ADX (14) trend strength
-- ATR-based Stop Loss and Take Profit
-- Relative volume analysis
-- LONG / SHORT / WAIT classification
-- Confluence scoring system
-- Custom Black & Yellow dashboard
-- Automatic market monitoring
+The breakout reference uses shifted highs/lows, so the signal candle is not included in its own breakout threshold. Only closed candles are analyzed.
 
-## Technology Stack
+## Architecture
 
-| Technology | Purpose |
-|---|---|
-| Python | Core development |
-| Pandas | Market data processing |
-| NumPy | Numerical calculations |
-| Requests | API integration |
-| Google Colab | Cloud development environment |
-| Hyperliquid API | Cryptocurrency market data |
+- `vexa_strategy.py`: indicators, trend, breakout, score, stop and targets.
+- `app.py`: Hyperliquid market data, scanner cards, Supabase persistence, unified Paper Trading and Analytics.
+- `supabase/migrations/20261210_reset_unified_structure_breakout.sql`: destructive reset of legacy records, removal of the parallel Momentum ledger, and schema update for one USDC Paper ledger.
+- `tests/test_vexa_strategy.py`: causal indicator / no-lookahead tests.
 
-## Technical Strategy
+## Paper Trading defaults
 
-The scanner evaluates multiple technical conditions:
+- Initial simulated equity: 30 USDC.
+- Risk budget: 2% of current equity per trade.
+- Maximum notional exposure per position: 50% of equity.
+- TP1: 50% position reduction; remaining 50% targets TP2.
+- Estimated taker fee: 0.05% per side.
+- Assumed adverse slippage: 0.03% per fill.
+- Funding is recorded as a field but historical funding accrual is not yet modeled; performance must be treated as provisional.
 
-- EMA alignment for trend identification.
-- RSI for momentum confirmation.
-- ADX for trend strength.
-- Relative volume for market participation.
-- ATR for volatility-based risk levels.
+## Database reset
 
-Signals are classified as LONG, SHORT or WAIT based on the combined criteria.
+The reset migration is intentionally destructive. It clears `opportunities`, `paper_trades` and `paper_momentum_trades`, then drops the legacy Momentum table. Run it manually in the Supabase SQL Editor after deploying the matching app version. It does not delete the Supabase project or its credentials.
 
-## Dashboard
+## Testing
 
-The project includes a custom dashboard displaying:
+```bash
+python -m unittest discover -s tests -v
+python -m py_compile app.py vexa_strategy.py
+```
 
-- Active trading signals
-- Market rankings
-- Confluence scores
-- Entry reference prices
-- Stop Loss levels
-- Take Profit targets
+## Technology
 
-## Project Status
-
-**Version 1.0 — Experimental / Under Validation**
-
-VEXA Signals is currently being tested and improved.
-
-The project provides analytical signals only. It does not execute trades automatically and does not guarantee trading performance.
+Python 3.11+, Streamlit, pandas, NumPy, Plotly, Requests, Supabase REST API and Hyperliquid public market data.
 
 ## Disclaimer
 
-This project is provided for educational and research purposes. Cryptocurrency trading involves substantial financial risk. Always validate signals and manage risk independently.
-
-## Author
-
-**William Centurion**
-
-GitHub: https://github.com/WilliamCenturion
+VEXA provides research signals and simulated results only. Cryptocurrency derivatives involve substantial risk. Simulated fills, fees, slippage and funding may differ from live market conditions.
