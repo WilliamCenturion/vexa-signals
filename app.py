@@ -547,7 +547,7 @@ def confirm_opportunity(opportunity_id):
 # ============================================================
 PAPER_INITIAL_CAPITAL = 30.0
 PAPER_RISK_PCT = 0.02
-PAPER_MIN_NOTIONAL = 8.0  # exposição nocional mínima desejada por operação
+PAPER_MIN_NOTIONAL = 0.0  # sem bloqueio por exposição mínima; o risco dimensiona a posição
 PAPER_MAX_EXPOSURE_PCT = 0.50  # exposição máxima por operação: 50% do patrimônio
 PAPER_FEE_RATE = 0.0005  # estimativa: 0,05% por lado
 PAPER_MAX_OPEN_TRADES = 10
@@ -556,7 +556,7 @@ PAPER_MAX_OPEN_TRADES = 10
 MOMENTUM_TABLE = "paper_momentum_trades"
 MOMENTUM_INITIAL_CAPITAL = 30.0
 MOMENTUM_RISK_PCT = 0.02
-MOMENTUM_MIN_NOTIONAL = 8.0
+MOMENTUM_MIN_NOTIONAL = 0.0  # sem bloqueio por exposição mínima; o risco dimensiona a posição
 MOMENTUM_MAX_EXPOSURE_PCT = 0.50
 MOMENTUM_MAX_OPEN_TRADES = 5
 
@@ -638,9 +638,8 @@ def paper_open_confirmed_signals(confirmed_frame):
         ):
             continue
 
-        # Dimensionamento por exposição nocional, preservando o teto de risco.
-        # Cada posição busca no mínimo 8 USDT e no máximo 50% do patrimônio.
-        # O conjunto das posições abertas não pode exceder o patrimônio disponível.
+        # Dimensionamento por risco: a posição pode ficar abaixo de 8 USDT.
+        # Preserva o risco máximo de 2%, o teto de 50% por posição e o capital disponível.
         risk_budget = equity * PAPER_RISK_PCT
         max_exposure_per_trade = equity * PAPER_MAX_EXPOSURE_PCT
         available_notional = max(0.0, equity - exposure)
@@ -652,11 +651,8 @@ def paper_open_confirmed_signals(confirmed_frame):
             continue
 
         notional = quantity * entry
-        if not np.isfinite(notional) or notional < PAPER_MIN_NOTIONAL:
-            messages.append(
-                f"{row['symbol']}: sinal ignorado; exposição compatível com o limite de risco "
-                f"ficou abaixo do mínimo de {PAPER_MIN_NOTIONAL:.2f} USDT."
-            )
+        if not np.isfinite(notional) or notional <= 0:
+            messages.append(f"{row['symbol']}: quantidade calculada inválida; simulação ignorada.")
             continue
 
         actual_risk = quantity * distance
@@ -798,8 +794,8 @@ def momentum_paper_open_signals(frame):
         )
         notional = quantity * entry
         actual_risk = quantity * distance
-        if not np.isfinite(quantity) or quantity <= 0 or notional < MOMENTUM_MIN_NOTIONAL:
-            messages.append(f"{symbol}: exposição Momentum abaixo do mínimo de {MOMENTUM_MIN_NOTIONAL:.2f} USDT.")
+        if not np.isfinite(quantity) or quantity <= 0 or notional <= 0:
+            messages.append(f"{symbol}: quantidade Momentum inválida; simulação ignorada.")
             continue
 
         payload = {
@@ -1727,11 +1723,11 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m, t
     ).any())
     pullback_long = bool(
         touched_long and entry > ema9 and bullish_candle
-        and ema9 >= ema21 and (plus5 > minus5 or rsi5 >= 56)
+        and ema9 >= ema21 and (plus5 > minus5 or rsi5 >= 52)
     )
     pullback_short = bool(
         touched_short and entry < ema9 and bearish_candle
-        and ema9 <= ema21 and (minus5 > plus5 or rsi5 <= 44)
+        and ema9 <= ema21 and (minus5 > plus5 or rsi5 <= 48)
     )
 
     # Gatilho 2 — rompimento de microestrutura de 12 candles fechados.
@@ -1739,23 +1735,23 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m, t
     micro_low = float(prior_breakout["low"].min())
     breakout_long = bool(
         entry > micro_high and entry > ema9 and bullish_candle
-        and (plus5 > minus5 or rsi5 >= 57)
+        and (plus5 > minus5 or rsi5 >= 54)
     )
     breakout_short = bool(
         entry < micro_low and entry < ema9 and bearish_candle
-        and (minus5 > plus5 or rsi5 <= 43)
+        and (minus5 > plus5 or rsi5 <= 46)
     )
 
     # Gatilho 3 — reclaim/perda da EMA 9 após cruzar ou recuperar EMA 21.
     reclaim_long = bool(
         float(prev5["close"]) <= prev_ema9
         and entry > ema9 and entry > ema21 and bullish_candle
-        and rsi5 >= 49 and (plus5 > minus5 or rsi5 >= 57)
+        and rsi5 >= 47 and (plus5 > minus5 or rsi5 >= 54)
     )
     reclaim_short = bool(
         float(prev5["close"]) >= prev_ema9
         and entry < ema9 and entry < ema21 and bearish_candle
-        and rsi5 <= 51 and (minus5 > plus5 or rsi5 <= 43)
+        and rsi5 <= 53 and (minus5 > plus5 or rsi5 <= 46)
     )
 
     long_setups = [
@@ -1818,7 +1814,7 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m, t
     aligned5 = bull5 if direction == "LONG" else bear5
     aligned15 = bull15 if direction == "LONG" else bear15
     directional = plus5 > minus5 if direction == "LONG" else minus5 > plus5
-    not_chasing = bool(range_atr <= 2.20 and ema9_distance <= 1.60 and ema21_distance <= 2.00)
+    not_chasing = bool(range_atr <= 2.50 and ema9_distance <= 1.90 and ema21_distance <= 2.40)
 
     # Stop curto pela estrutura recente do próprio 5M; alvo de scalping em 1,3R.
     structure = trigger_5m.tail(8)
@@ -1837,13 +1833,13 @@ def analyze_momentum_continuation(market, context_4h, context_1h, trigger_15m, t
         blockers.append("4H e 1H fortemente contrários")
     if not not_chasing:
         blockers.append("Preço esticado no candle 5M")
-    if not (0.35 <= risk_atr <= 2.80):
-        blockers.append("Stop 5M fora da faixa de 0,35 a 2,80 ATR")
+    if not (0.25 <= risk_atr <= 3.00):
+        blockers.append("Stop 5M fora da faixa de 0,25 a 3,00 ATR")
     if not stop_side_ok or not target_valid:
         blockers.append("Níveis de stop/alvo inválidos")
-    if signal_score < 58:
-        blockers.append("Confluência abaixo do score mínimo 58")
-    if not directional and not (direction == "LONG" and rsi5 >= 58) and not (direction == "SHORT" and rsi5 <= 42):
+    if signal_score < 50:
+        blockers.append("Confluência abaixo do score mínimo 50")
+    if not directional and not (direction == "LONG" and rsi5 >= 54) and not (direction == "SHORT" and rsi5 <= 46):
         blockers.append("Fluxo DI ainda não confirmou a direção")
 
     result.update({
@@ -1934,21 +1930,21 @@ def analyze_market(market):
         if candle_range > 0 else 0.5
     )
     bullish_close = (
-        price > float(last["open"]) and price > ema9 and candle_position >= 0.68
+        price > float(last["open"]) and price > ema9 and candle_position >= 0.56
     )
     bearish_close = (
-        price < float(last["open"]) and price < ema9 and candle_position <= 0.32
+        price < float(last["open"]) and price < ema9 and candle_position <= 0.44
     )
     not_chasing = (
-        candle_range_atr <= 1.60
-        and ema9_distance_atr <= 0.85
-        and ema21_distance_atr <= 1.35
+        candle_range_atr <= 1.90
+        and ema9_distance_atr <= 1.05
+        and ema21_distance_atr <= 1.55
     )
 
-    # O gatilho precisa de força e fluxo direcional, não apenas alinhamento de EMAs.
-    trend_strength = adx >= 18
-    long_directional = plus_di > minus_di
-    short_directional = minus_di > plus_di
+    # Sensibilidade moderada: aceita força/fluxo em formação sem dispensar candle e pullback.
+    trend_strength = adx >= 15
+    long_directional = plus_di > minus_di or rsi >= 53
+    short_directional = minus_di > plus_di or rsi <= 47
     long_momentum = 50 <= rsi <= 68
     short_momentum = 32 <= rsi <= 50
     volume_ok = rvol >= 0.75
@@ -1985,10 +1981,12 @@ def analyze_market(market):
         + (3 if short_directional else 0)
     )
 
-    # O gatilho 15M, tendência macro, força e DI precisam estar alinhados.
-    # Score mínimo de 75 reduz aprovações baseadas apenas em confluência parcial.
-    long_confirmed = long_trigger and bull_4h and bull_1h and score_long >= 75
-    short_confirmed = short_trigger and bear_4h and bear_1h and score_short >= 75
+    # Um timeframe macro alinhado pode sustentar o contexto, desde que
+    # 4H e 1H não estejam simultaneamente contra a direção. Score mínimo 62.
+    long_macro_ok = (bull_4h or bull_1h) and not (bear_4h and bear_1h)
+    short_macro_ok = (bear_4h or bear_1h) and not (bull_4h and bull_1h)
+    long_confirmed = long_trigger and long_macro_ok and score_long >= 62
+    short_confirmed = short_trigger and short_macro_ok and score_short >= 62
 
     signal = "AGUARDAR"
     direction_score = max(score_long, score_short)
@@ -2046,11 +2044,11 @@ def analyze_market(market):
                 candidate_sl = structural_low - 0.25 * atr
                 risk_distance = price - candidate_sl
                 risk_atr = risk_distance / atr if atr > 0 else np.inf
-                stop_distance_ok = bool(np.isfinite(candidate_sl) and 0.60 <= risk_atr <= 2.20)
-                target_distance = 1.5 * risk_distance
+                stop_distance_ok = bool(np.isfinite(candidate_sl) and 0.40 <= risk_atr <= 2.80)
+                target_distance = 1.25 * risk_distance
                 room_ok = (
                     not np.isfinite(nearest_resistance)
-                    or (nearest_resistance - price) >= target_distance + 0.10 * atr
+                    or (nearest_resistance - price) >= target_distance + 0.05 * atr
                 )
                 if np.isfinite(nearest_resistance):
                     room_to_obstacle_atr = (nearest_resistance - price) / atr
@@ -2068,11 +2066,11 @@ def analyze_market(market):
                 candidate_sl = structural_high + 0.25 * atr
                 risk_distance = candidate_sl - price
                 risk_atr = risk_distance / atr if atr > 0 else np.inf
-                stop_distance_ok = bool(np.isfinite(candidate_sl) and 0.60 <= risk_atr <= 2.20)
-                target_distance = 1.5 * risk_distance
+                stop_distance_ok = bool(np.isfinite(candidate_sl) and 0.40 <= risk_atr <= 2.80)
+                target_distance = 1.25 * risk_distance
                 room_ok = (
                     not np.isfinite(nearest_support)
-                    or (price - nearest_support) >= target_distance + 0.10 * atr
+                    or (price - nearest_support) >= target_distance + 0.05 * atr
                 )
                 if np.isfinite(nearest_support):
                     room_to_obstacle_atr = (price - nearest_support) / atr
@@ -2119,17 +2117,17 @@ def analyze_market(market):
         ("Tendência 15M alinhada", trend_15m_aligned, "contexto"),
         ("Retração nas EMAs", pullback_ok, "obrigatório"),
         ("Fechamento do candle a favor", candle_ok, "obrigatório"),
-        ("ADX >= 18", bool(trend_strength), "obrigatório"),
+        ("ADX >= 15", bool(trend_strength), "obrigatório"),
         ("DI na direção do sinal", directional_ok, "obrigatório"),
         ("Preço sem extensão excessiva", bool(not_chasing), "obrigatório"),
         ("RSI na faixa de momentum", momentum_ok, "pontuação"),
         ("RVOL >= 0,75x", bool(volume_ok), "pontuação"),
-        ("Score >= 75", bool((score_long if diagnostic_direction == "LONG" else score_short) >= 75), "obrigatório"),
+        ("Score >= 62", bool((score_long if diagnostic_direction == "LONG" else score_short) >= 62), "obrigatório"),
     ]
     if structure_room_ok is not None:
         diagnostic_checks.append((f"Espaço até {opposite_obstacle}", structure_room_ok, "obrigatório"))
     if stop_distance_ok is not None:
-        diagnostic_checks.append(("Stop estrutural entre 0,60 e 2,20 ATR", stop_distance_ok, "obrigatório"))
+        diagnostic_checks.append(("Stop estrutural entre 0,40 e 2,80 ATR", stop_distance_ok, "obrigatório"))
 
     diagnostic_blockers = [
         name for name, passed, requirement in diagnostic_checks
@@ -2137,7 +2135,7 @@ def analyze_market(market):
     ]
     if signal == "AGUARDAR" and opportunity == "BLOQUEADO — ESPAÇO INSUFICIENTE":
         if not any(opposite_obstacle in item for item in diagnostic_blockers):
-            diagnostic_blockers.append(f"Pouco espaço até {opposite_obstacle} para alcançar 1,5R")
+            diagnostic_blockers.append(f"Pouco espaço até {opposite_obstacle} para alcançar 1,25R")
     if signal == "AGUARDAR" and "STOP FORA" in setup_type:
         diagnostic_blockers.append("Stop estrutural fora da faixa ATR ou indisponível")
     if not diagnostic_blockers and signal == "AGUARDAR":
