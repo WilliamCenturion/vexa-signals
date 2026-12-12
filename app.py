@@ -844,7 +844,7 @@ def paper_close_open_trades():
                     exit_reason = "BE" if tp1_hit else "SL"
                     break
                 if not tp1_hit and hit_tp1:
-                    partial_qty = original_qty * 0.60
+                    partial_qty = original_qty * 0.50
                     remaining_qty = original_qty - partial_qty
                     tp1_fill = tp1 * (1 - PAPER_SLIPPAGE_RATE if direction == "LONG" else 1 + PAPER_SLIPPAGE_RATE)
                     gross_partial = (tp1_fill-entry)*partial_qty if direction == "LONG" else (entry-tp1_fill)*partial_qty
