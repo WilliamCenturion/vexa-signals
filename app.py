@@ -6,7 +6,6 @@ import numpy as np
 import pandas as pd
 import requests
 import streamlit as st
-from streamlit_autorefresh import st_autorefresh
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from vexa_strategy import generate_signal, add_strategy_indicators, CONFIG as STRATEGY_CONFIG
@@ -38,8 +37,6 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# Atualiza o scanner automaticamente para avaliar cada novo candle 5M fechado.
-st_autorefresh(interval=60_000, key="vexa_scanner_auto_refresh")
 
 st.markdown("""
 <style>
@@ -794,7 +791,7 @@ def get_paper_management_candles(exchange, symbol, signal_candle_timestamp):
 
 
 def paper_close_open_trades():
-    """Manage one unified Paper position with 50% TP1 and remaining 50% TP2."""
+    """Manage one unified Paper position with 60% TP1 and remaining 40% TP2."""
     try:
         opened = paper_load_trades(status="OPEN", limit=500)
     except Exception as exc:
@@ -851,7 +848,7 @@ def paper_close_open_trades():
                     exit_reason = "BE" if tp1_hit else "SL"
                     break
                 if not tp1_hit and hit_tp1:
-                    partial_qty = original_qty * 0.5
+                    partial_qty = original_qty * 0.60
                     remaining_qty = original_qty - partial_qty
                     tp1_fill = tp1 * (1 - PAPER_SLIPPAGE_RATE if direction == "LONG" else 1 + PAPER_SLIPPAGE_RATE)
                     gross_partial = (tp1_fill-entry)*partial_qty if direction == "LONG" else (entry-tp1_fill)*partial_qty
