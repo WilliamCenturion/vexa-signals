@@ -129,16 +129,12 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
-st.caption("MULTI-EXCHANGE PERPETUALS | BREAKOUT + PULLBACK + MOMENTUM | USDT / USDC")
+st.caption("MULTI-EXCHANGE PERPETUALS · BREAKOUT / PULLBACK / MOMENTUM · USDT / USDC")
 st.markdown(
-    """
-    <div class="vexa-notice">
-      <div class="vexa-notice-title">⚠ ANALYTICAL MODE</div>
-      <div class="vexa-notice-text">
-        Signals for analysis only · No orders are executed.
-      </div>
-    </div>
-    """,
+    '<div style="display:flex;justify-content:flex-end;margin-top:-8px;margin-bottom:4px;">'
+    '<span style="font-size:0.68rem;letter-spacing:.08em;color:#D6B84A;'
+    'border:1px solid #51451f;border-radius:20px;padding:3px 9px;">'
+    'ANALYTICAL MODE · NO ORDERS EXECUTED</span></div>',
     unsafe_allow_html=True,
 )
 
@@ -1402,7 +1398,7 @@ def analyze_market(market):
 
 
 
-if st.button("🔄 Atualizar scanner", type="primary"):
+if st.button("↻ Atualizar", type="primary"):
     st.cache_data.clear()
 
 try:
@@ -1412,13 +1408,17 @@ try:
         st.error("Nenhum mercado encontrado. Verifique as APIs.")
         st.stop()
 
-    market_counts = markets.groupby("exchange")["symbol"].count().to_dict()
-    market_summary = " · ".join(f"{name}: {count}" for name, count in sorted(market_counts.items()))
-    st.caption(f"Mercados na fila: {len(markets)} ({market_summary}) | Última consulta: {brasilia_now().strftime('%d/%m/%Y %H:%M:%S')} (Brasília)")
+    st.markdown(
+        f'<div style="display:flex;align-items:center;gap:10px;margin:4px 0 10px 0;">'
+        f'<span style="font-size:.82rem;color:#D6B84A;font-weight:700;">{len(markets)} mercados</span>'
+        f'<span style="font-size:.75rem;color:#858B96;">Atualizado às {brasilia_now().strftime("%H:%M:%S")} · Brasília</span>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
     if market_source_errors:
-        with st.expander(f"Fontes temporariamente indisponíveis ({len(market_source_errors)})"):
+        with st.expander(f"Diagnóstico de fontes ({len(market_source_errors)})", expanded=False):
             for source_error in market_source_errors:
-                st.warning(source_error)
+                st.caption(source_error)
     results, errors = [], []
     progress = st.progress(0, text="Analisando mercados...")
     with ThreadPoolExecutor(max_workers=5) as pool:
@@ -1431,7 +1431,8 @@ try:
             except Exception as exc:
                 m = futures[future]
                 errors.append({"exchange": m["exchange"], "symbol": m["symbol"], "error": str(exc)})
-            progress.progress(i / total, text=f"Analisados {i}/{total} | Falhas: {len(errors)}")
+            progress.progress(i / total, text=f"Analisando mercado {i}/{total}")
+    progress.empty()
 
     df = pd.DataFrame(results)
     if df.empty:
