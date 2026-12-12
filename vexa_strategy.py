@@ -24,8 +24,8 @@ class StrategyConfig:
     max_stop_atr: float = 4.00
     stop_structure_lookback: int = 12
     stop_atr_buffer: float = 0.25
-    take_profit_1_r: float = 0.75
-    take_profit_2_r: float = 1.40
+    take_profit_1_r: float = 1.0
+    take_profit_2_r: float = 2.0
     min_volume_24h_usd: float = 2_000_000
     min_signal_score: int = 48
 
