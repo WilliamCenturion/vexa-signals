@@ -22,10 +22,10 @@ class StrategyConfig:
     max_breakout_candle_atr: float = 3.50
     min_stop_atr: float = 0.20
     max_stop_atr: float = 4.00
-    stop_structure_lookback: int = 8
-    stop_atr_buffer: float = 0.12
-    take_profit_1_r: float = 1.0
-    take_profit_2_r: float = 2.0
+    stop_structure_lookback: int = 12
+    stop_atr_buffer: float = 0.25
+    take_profit_1_r: float = 0.75
+    take_profit_2_r: float = 1.40
     min_volume_24h_usd: float = 2_000_000
     min_signal_score: int = 48
 
@@ -101,10 +101,20 @@ def generate_signal(symbol: str, candles_1h: pd.DataFrame, candles_5m: pd.DataFr
     setup = (long_hits or short_hits)[0]
     if (direction == "LONG" and rsi >= 86) or (direction == "SHORT" and rsi <= 14):
         return None
-    structure = m5.iloc[-(cfg.stop_structure_lookback+1):-1]
-    stop = float(structure["low"].min())-cfg.stop_atr_buffer*atr if direction == "LONG" else float(structure["high"].max())+cfg.stop_atr_buffer*atr
+    # Stop estrutural usa o contexto de 1H; a entrada continua sendo 5M.
+    # Exclui o candle 1H ainda em formação e aplica buffer baseado no ATR de 1H.
+    h1_indicators = add_strategy_indicators(candles_1h, cfg)
+    h1_atr = float(h1_indicators.iloc[-1]["atr"])
+    h1_structure = h1_indicators.iloc[-(cfg.stop_structure_lookback+1):-1]
+    if h1_structure.empty or not math.isfinite(h1_atr) or h1_atr <= 0:
+        return None
+    stop = (
+        float(h1_structure["low"].min()) - cfg.stop_atr_buffer*h1_atr
+        if direction == "LONG"
+        else float(h1_structure["high"].max()) + cfg.stop_atr_buffer*h1_atr
+    )
     risk = close-stop if direction == "LONG" else stop-close
-    risk_atr = risk/atr if atr > 0 else math.inf
+    risk_atr = risk/h1_atr
     if not math.isfinite(risk_atr) or not cfg.min_stop_atr <= risk_atr <= cfg.max_stop_atr:
         return None
     if (direction == "LONG" and stop >= close) or (direction == "SHORT" and stop <= close):
