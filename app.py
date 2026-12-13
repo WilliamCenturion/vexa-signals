@@ -559,7 +559,7 @@ PAPER_MIN_NOTIONAL = 0.0  # sem bloqueio por exposição mínima; o risco dimens
 PAPER_MAX_EXPOSURE_PCT = 0.50  # exposição máxima por operação: 50% do patrimônio
 PAPER_FEE_RATE = 0.0005  # estimativa taker: 0,05% por lado
 PAPER_SLIPPAGE_RATE = 0.0003  # hipótese conservadora: 0,03% por execução
-PAPER_MAX_OPEN_TRADES = 10
+PAPER_MAX_OPEN_TRADES = 5
 
 
 def paper_load_trades(status=None, limit=1000):
@@ -642,19 +642,15 @@ def paper_open_confirmed_signals(confirmed_frame):
         ):
             continue
 
-        # Dimensionamento por risco: a posição pode ficar abaixo de 8 USDC.
-        # Preserva o risco máximo de 2%, o teto de 50% por posição e o capital disponível.
-        risk_budget = equity * PAPER_RISK_PCT
-        max_exposure_per_trade = equity * PAPER_MAX_EXPOSURE_PCT
+        # Alocação dinâmica da banca: divide o capital livre pelas vagas simultâneas restantes.
+        # Não aplica teto fixo de 2% de risco nem limite fixo de 50% por posição.
         available_notional = max(0.0, equity - exposure)
-        quantity_by_risk = risk_budget / distance
-        quantity_by_available = available_notional / entry
-        quantity_by_exposure = max_exposure_per_trade / entry
-        quantity = min(quantity_by_risk, quantity_by_available, quantity_by_exposure)
-        if not np.isfinite(quantity) or quantity <= 0:
+        slots_left = max(1, PAPER_MAX_OPEN_TRADES - open_trades - open_count)
+        allocation = available_notional / slots_left
+        notional = min(available_notional, allocation)
+        quantity = notional / entry if entry > 0 else 0.0
+        if not np.isfinite(quantity) or quantity <= 0 or notional <= 0:
             continue
-
-        notional = quantity * entry
         if not np.isfinite(notional) or notional <= 0:
             messages.append(f"{row['symbol']}: quantidade calculada inválida; simulação ignorada.")
             continue
@@ -995,9 +991,8 @@ def render_paper_trading_dashboard():
 
     st.caption(
         f"Capital inicial: {PAPER_INITIAL_CAPITAL:.2f} USDC  ·  "
-        f"Risco-alvo: {PAPER_RISK_PCT*100:.1f}%  ·  "
-        f"Exposição máxima/operação: {PAPER_MAX_EXPOSURE_PCT*100:.0f}%  ·  "
-        f"Exposição aberta: {exposure:.2f} USDC  ·  Fee: {PAPER_FEE_RATE*100:.2f}%/lado · Slippage simulado: {PAPER_SLIPPAGE_RATE*100:.2f}%"
+        f"Limite simultâneo: {PAPER_MAX_OPEN_TRADES} operações  ·  "
+        f"Alocação dinâmica do saldo disponível  ·  Exposição aberta: {exposure:.2f} USDC  ·  Fee: {PAPER_FEE_RATE*100:.2f}%/lado · Slippage simulado: {PAPER_SLIPPAGE_RATE*100:.2f}%"
     )
 
     secondary_values = [
