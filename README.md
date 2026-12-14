@@ -33,9 +33,10 @@ Trend uses a more responsive 1H EMA 20/50 structure. RVOL, RSI, ATR and stop dis
 ## Paper Trading defaults
 
 - Initial simulated equity: 30 USDC.
-- Risk budget: 2% of current equity per trade.
-- Maximum notional exposure per position: 50% of equity.
-- TP1: 50% position reduction; remaining 50% targets TP2.
+- Position sizing: dynamically allocates available simulated equity across up to five open positions.
+- One structural Stop Loss per position.
+- One Stop Gain at an 8.33% price move from entry (e.g. 60 to 65), configurable in `StrategyConfig.take_profit_pct`.
+- No partial exits, TP1 or TP2.
 - Estimated taker fee: 0.05% per side.
 - Assumed adverse slippage: 0.03% per fill.
 - Paper Trading opens only Hyperliquid signals. Signals from other venues remain visible and are stored for analysis.
