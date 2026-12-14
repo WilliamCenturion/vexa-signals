@@ -296,7 +296,7 @@ def get_chart_candles(exchange, symbol, chart_timeframe="15m", anchor_ms=None,
 
 def render_candlestick_chart(candles, title, entry=None, stop_loss=None,
                              take_profit=None, signal_timestamp=None,
-                             height=560, take_profit_1=None):
+                             height=560):
     if candles.empty:
         st.info("Não há candles disponíveis para este gráfico.")
         return
@@ -353,9 +353,8 @@ def render_candlestick_chart(candles, title, entry=None, stop_loss=None,
 
     levels = [
         (entry, "Entrada", "#F5C518"),
-        (stop_loss, "Stop", "#E05252"),
-        (take_profit_1, "TP1", "#7dd3fc"),
-        (take_profit, "TP2", "#16A36A"),
+        (stop_loss, "Stop Loss", "#E05252"),
+        (take_profit, "Stop Gain", "#16A36A"),
     ]
     for value, label, color in levels:
         if value is not None and pd.notna(value):
@@ -499,8 +498,6 @@ def save_confirmed_opportunities(frame):
             "entry": db_value(row["entry"]),
             "stop_loss": db_value(row["stop_loss"]),
             "take_profit": db_value(row["take_profit"]),
-            "take_profit_1": db_value(row["take_profit_1"]),
-            "take_profit_2": db_value(row["take_profit_2"]),
             "signal_score": int(row["signal_score"]),
             "score_long": int(row["score_long"]),
             "score_short": int(row["score_short"]),
@@ -528,7 +525,7 @@ def load_opportunity_history(limit=200):
         "GET",
         "opportunities",
         params={
-            "select": "id,detected_at,exchange,symbol,direction,timeframe,status,entry,stop_loss,take_profit,take_profit_1,take_profit_2,signal_score,rsi,adx,rvol,candle_timestamp",
+            "select": "id,detected_at,exchange,symbol,direction,timeframe,status,entry,stop_loss,take_profit,signal_score,rsi,adx,rvol,candle_timestamp",
             "order": "detected_at.desc",
             "limit": str(limit),
         },
@@ -630,15 +627,13 @@ def paper_open_confirmed_signals(confirmed_frame):
         direction = row["signal"]
         entry = signal_entry * (1 + PAPER_SLIPPAGE_RATE if direction == "LONG" else 1 - PAPER_SLIPPAGE_RATE)
         stop = float(row["stop_loss"])
-        target_1 = float(row["take_profit_1"])
-        target_2 = float(row["take_profit_2"])
-        target = target_2
+        target = float(row["take_profit"])
         distance = abs(entry - stop)
 
-        if not all(np.isfinite(v) and v > 0 for v in (entry, stop, target_1, target_2)) or distance <= 0:
+        if not all(np.isfinite(v) and v > 0 for v in (entry, stop, target)) or distance <= 0:
             continue
-        if (direction == "LONG" and not (stop < entry < target_1 < target_2)) or (
-            direction == "SHORT" and not (target_2 < target_1 < entry < stop)
+        if (direction == "LONG" and not (stop < entry < target)) or (
+            direction == "SHORT" and not (target < entry < stop)
         ):
             continue
 
@@ -669,13 +664,7 @@ def paper_open_confirmed_signals(confirmed_frame):
             "opened_at": pd.to_datetime(int(row["candle_timestamp"]), unit="ms", utc=True).isoformat(),
             "entry_price": entry,
             "stop_loss": stop,
-            "take_profit": target_2,
-            "take_profit_1": target_1,
-            "take_profit_2": target_2,
-            "tp1_hit": False,
-            "tp1_candle_timestamp": None,
-            "remaining_quantity": quantity,
-            "partial_pnl_usdc": 0,
+            "take_profit": target,
             "funding_usdc": 0,
             "strategy": "STRUCTURE_BREAKOUT",
             "margin_currency": "USDC",
@@ -783,7 +772,7 @@ def get_paper_management_candles(exchange, symbol, signal_candle_timestamp):
 
 
 def paper_close_open_trades():
-    """Manage one unified Paper position with 60% TP1 and remaining 40% TP2."""
+    """Fecha a posição inteira no primeiro Stop Loss ou Stop Gain atingido."""
     try:
         opened = paper_load_trades(status="OPEN", limit=500)
     except Exception as exc:
@@ -799,131 +788,56 @@ def paper_close_open_trades():
             )
             if candles.empty:
                 continue
-
             entry = float(trade["entry_price"])
-            original_qty = float(trade["quantity"])
-            remaining_qty = float(trade.get("remaining_quantity") or original_qty)
+            quantity = float(trade["quantity"])
+            stop = float(trade["stop_loss"])
+            target = float(trade["take_profit"])
             direction = str(trade["direction"]).upper()
-            if direction not in ("LONG", "SHORT") or original_qty <= 0 or remaining_qty <= 0:
+            if direction not in ("LONG", "SHORT") or quantity <= 0:
+                continue
+            if not all(np.isfinite(v) and v > 0 for v in (entry, stop, target)):
                 continue
 
-            tp1 = float(trade.get("take_profit_1") or trade["take_profit"])
-            tp2 = float(trade.get("take_profit_2") or trade["take_profit"])
-            initial_risk = float(trade.get("risk_amount") or 0) / original_qty
-            if initial_risk <= 0 or not np.isfinite(initial_risk):
-                messages.append(f"{trade.get('symbol', 'Ativo')}: risco inicial inválido.")
-                continue
-
-            tp1_hit = bool(trade.get("tp1_hit", False))
-            partial_pnl = float(trade.get("partial_pnl_usdc") or 0)
-            partial_gross = float(trade.get("partial_gross_pnl_usdc") or 0)
-            partial_fees = float(trade.get("partial_fees_usdc") or 0)
-            tp1_ts = trade.get("tp1_candle_timestamp")
-            current_stop = float(trade["stop_loss"])
-            if not tp1_hit:
-                current_stop = entry - initial_risk if direction == "LONG" else entry + initial_risk
-
-            future = candles[candles["timestamp"] > int(tp1_ts if tp1_hit and tp1_ts else trade["candle_timestamp"])]
+            future = candles[candles["timestamp"] > int(trade["candle_timestamp"])]
             if future.empty:
                 continue
-
-            exit_price = None
-            exit_reason = None
-            partial_update = None
+            exit_price, exit_reason = None, None
             for candle in future.sort_values("timestamp").to_dict("records"):
                 high, low = float(candle["high"]), float(candle["low"])
-                hit_stop = low <= current_stop if direction == "LONG" else high >= current_stop
-                hit_tp1 = high >= tp1 if direction == "LONG" else low <= tp1
-                hit_tp2 = high >= tp2 if direction == "LONG" else low <= tp2
-                if hit_stop:  # conservative assumption when stop and target overlap in one candle
-                    exit_price = current_stop * (1 - PAPER_SLIPPAGE_RATE if direction == "LONG" else 1 + PAPER_SLIPPAGE_RATE)
-                    exit_reason = "BE" if tp1_hit else "SL"
+                hit_stop = low <= stop if direction == "LONG" else high >= stop
+                hit_target = high >= target if direction == "LONG" else low <= target
+                # Se stop e alvo aparecem no mesmo candle, assume Stop Loss primeiro.
+                if hit_stop:
+                    exit_price = stop * (1 - PAPER_SLIPPAGE_RATE if direction == "LONG" else 1 + PAPER_SLIPPAGE_RATE)
+                    exit_reason = "SL"
                     break
-                if not tp1_hit and hit_tp1:
-                    partial_qty = original_qty * 0.50
-                    remaining_qty = original_qty - partial_qty
-                    tp1_fill = tp1 * (1 - PAPER_SLIPPAGE_RATE if direction == "LONG" else 1 + PAPER_SLIPPAGE_RATE)
-                    gross_partial = (tp1_fill-entry)*partial_qty if direction == "LONG" else (entry-tp1_fill)*partial_qty
-                    entry_fee_partial = entry*partial_qty*PAPER_FEE_RATE
-                    exit_fee_partial = tp1_fill*partial_qty*PAPER_FEE_RATE
-                    partial_pnl += gross_partial-entry_fee_partial-exit_fee_partial
-                    partial_gross += gross_partial
-                    partial_fees += entry_fee_partial + exit_fee_partial
-                    current_stop = (
-                        max(current_stop, entry*(1+PAPER_FEE_RATE)/(1-PAPER_FEE_RATE))
-                        if direction == "LONG"
-                        else min(current_stop, entry*(1-PAPER_FEE_RATE)/(1+PAPER_FEE_RATE))
-                    )
-                    tp1_hit = True
-                    partial_update = {
-                        "tp1_hit": True,
-                        "tp1_candle_timestamp": int(candle["timestamp"]),
-                        "remaining_quantity": remaining_qty,
-                        "notional_usdc": entry * remaining_qty,
-                        "partial_pnl_usdc": partial_pnl,
-                        "partial_gross_pnl_usdc": partial_gross,
-                        "partial_fees_usdc": partial_fees,
-                        "stop_loss": current_stop,
-                    }
-                    # If the same candle also reaches TP2, apply TP1 first and then close the runner.
-                    if hit_tp2:
-                        exit_price = tp2 * (1 - PAPER_SLIPPAGE_RATE if direction == "LONG" else 1 + PAPER_SLIPPAGE_RATE)
-                        exit_reason = "TP2"
+                if hit_target:
+                    exit_price = target * (1 - PAPER_SLIPPAGE_RATE if direction == "LONG" else 1 + PAPER_SLIPPAGE_RATE)
+                    exit_reason = "TP"
                     break
-                if hit_tp2:
-                    exit_price = tp2 * (1 - PAPER_SLIPPAGE_RATE if direction == "LONG" else 1 + PAPER_SLIPPAGE_RATE)
-                    exit_reason = "TP2"
-                    break
+            if exit_price is None:
+                continue
 
-            if partial_update:
-                supabase_request(
-                    "PATCH", "paper_trades",
-                    params={"id": f"eq.{trade['id']}", "status": "eq.OPEN"},
-                    payload=partial_update, prefer="return=minimal",
-                )
-                # Re-run on next scanner cycle from the candle after TP1.
-                if exit_price is None:
-                    continue
-
-            if exit_price is not None:
-                gross_remaining = (
-                    (exit_price-entry)*remaining_qty
-                    if direction == "LONG"
-                    else (entry-exit_price)*remaining_qty
-                )
-                remaining_entry_fee = entry*remaining_qty*PAPER_FEE_RATE
-                remaining_exit_fee = exit_price*remaining_qty*PAPER_FEE_RATE
-                fees = remaining_entry_fee + remaining_exit_fee
-                gross_total = partial_gross + gross_remaining
-                total_fees = partial_fees + fees
-                net_total = partial_pnl + gross_remaining - fees
-                supabase_request(
-                    "PATCH", "paper_trades",
-                    params={"id": f"eq.{trade['id']}", "status": "eq.OPEN"},
-                    payload={
-                        "status": "CLOSED",
-                        "stop_loss": current_stop,
-                        "exit_price": exit_price,
-                        "exit_reason": exit_reason,
-                        "closed_at": brasilia_now().tz_convert("UTC").isoformat(),
-                        "gross_pnl": gross_total,
-                        "fees_usdc": total_fees,
-                        "net_pnl": net_total,
-                        "remaining_quantity": 0,
-                    },
-                    prefer="return=minimal",
-                )
-                closed_count += 1
-            elif not partial_update:
-                supabase_request(
-                    "PATCH", "paper_trades",
-                    params={"id": f"eq.{trade['id']}", "status": "eq.OPEN"},
-                    payload={"stop_loss": current_stop, "remaining_quantity": remaining_qty},
-                    prefer="return=minimal",
-                )
+            gross_pnl = ((exit_price-entry)*quantity if direction == "LONG"
+                         else (entry-exit_price)*quantity)
+            fees = entry*quantity*PAPER_FEE_RATE + exit_price*quantity*PAPER_FEE_RATE
+            net_pnl = gross_pnl - fees
+            supabase_request(
+                "PATCH", "paper_trades",
+                params={"id": f"eq.{trade['id']}", "status": "eq.OPEN"},
+                payload={
+                    "status": "CLOSED", "exit_price": exit_price,
+                    "exit_reason": exit_reason,
+                    "closed_at": brasilia_now().tz_convert("UTC").isoformat(),
+                    "gross_pnl": gross_pnl, "fees_usdc": fees, "net_pnl": net_pnl,
+                },
+                prefer="return=minimal",
+            )
+            closed_count += 1
         except Exception as exc:
             messages.append(f"{trade.get('symbol', 'Ativo')}: erro ao monitorar ({exc}).")
     return closed_count, messages
+
 
 def render_paper_trading_dashboard():
     st.markdown("## VEXA ANALYTICS")
@@ -1068,7 +982,7 @@ def render_paper_trading_dashboard():
         display = display.rename(columns={
             "exchange": "CORRETORA", "symbol": "ATIVO", "timeframe": "TF",
             "direction": "DIREÇÃO", "status": "STATUS", "opened_at": "ABERTURA",
-            "entry_price": "ENTRADA", "stop_loss": "STOP", "take_profit_1": "TP1", "take_profit_2": "TP2", "take_profit": "ALVO FINAL",
+            "entry_price": "ENTRADA", "stop_loss": "STOP LOSS", "take_profit": "STOP GAIN",
             "quantity": "QTD", "notional_usdc": "EXPOSIÇÃO",
             "risk_amount": "RISCO", "exit_price": "SAÍDA",
             "exit_reason": "MOTIVO", "closed_at": "FECHAMENTO",
@@ -1080,11 +994,11 @@ def render_paper_trading_dashboard():
             st.info("Nenhuma operação simulada aberta.")
         else:
             open_cols = ["CORRETORA", "ATIVO", "TF", "DIREÇÃO", "STATUS", "ABERTURA",
-                         "ENTRADA", "STOP", "TP1", "TP2", "EXPOSIÇÃO", "RISCO", "SCORE"]
+                         "ENTRADA", "STOP LOSS", "STOP GAIN", "EXPOSIÇÃO", "RISCO", "SCORE"]
             open_table = display[display["STATUS"] == "OPEN"][open_cols].copy()
             st.table(
                 style_analytics_table(open_table, {
-                    "ENTRADA": format_price, "STOP": format_price, "TP1": format_price, "TP2": format_price,
+                    "ENTRADA": format_price, "STOP LOSS": format_price, "STOP GAIN": format_price,
                     "EXPOSIÇÃO": "{:.2f}", "RISCO": "{:.3f}", "SCORE": "{:.0f}",
                 })
             )
@@ -1363,11 +1277,11 @@ def analyze_market(market):
     if signal_data:
         direction = signal_data["direction"]
         entry, stop = float(signal_data["preco_entrada"]), float(signal_data["stop_loss"])
-        tp1, tp2 = float(signal_data["take_profit_1"]), float(signal_data["take_profit_2"])
+        target = float(signal_data["take_profit"])
         score, reason = int(signal_data["score_confluencia"]), signal_data["motivo_sinal"]
         signal, status = direction, "CONFIRMADO"
     else:
-        entry = stop = tp1 = tp2 = np.nan
+        entry = stop = target = np.nan
         score, reason = 0, "Sem gatilho válido; consultar diagnóstico dos indicadores."
         signal, status = "AGUARDAR", "SEM SINAL"
     return {
@@ -1375,8 +1289,7 @@ def analyze_market(market):
         "setup_type": signal_data["setup_type"] if signal_data else "AGUARDAR",
         "signal_score": score, "score_long": score if signal == "LONG" else 0,
         "score_short": score if signal == "SHORT" else 0,
-        "entry": entry, "stop_loss": stop, "take_profit": tp2,
-        "take_profit_1": tp1, "take_profit_2": tp2,
+        "entry": entry, "stop_loss": stop, "take_profit": target,
         "atr": float(signal_data["atr"]) if signal_data else float(last_5m.get("atr", np.nan)),
         "rsi": float(signal_data["rsi"]) if signal_data else float(last_5m.get("rsi", np.nan)),
         "adx": np.nan,
@@ -1384,7 +1297,7 @@ def analyze_market(market):
         "context_4h": "—", "context_1h": trend_1h,
         "context_15m": signal_data["setup_type"] if signal_data else "AGUARDANDO",
         "diagnostic_direction": "—", "diagnostic_checks": reason,
-        "diagnostic_blockers": reason, "risk_reward": "1:1 / 1:2" if signal_data else "—",
+        "diagnostic_blockers": reason, "risk_reward": f"Alvo {STRATEGY_CONFIG.take_profit_pct*100:.2f}%" if signal_data else "—",
         "candle_timestamp": int(signal_data["timestamp"]) if signal_data else int(last_5m["timestamp"]),
         "strategy_reason": reason, "strategy": "FLEXIBLE_MULTI_SETUP",
         "margin_currency": market.get("quote_currency", "USDC"),
@@ -1546,8 +1459,7 @@ try:
                         f'<div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;">'
                         f'<div><div style="font-size:9px;color:#9ca3af;">ENTRADA</div><div style="font-size:13px;font-weight:750;color:#f5c518;">{price_text(row["entry"])}</div></div>'
                         f'<div><div style="font-size:9px;color:#9ca3af;">STOP LOSS</div><div style="font-size:13px;font-weight:750;color:#f87171;">{price_text(row["stop_loss"])}</div></div>'
-                        f'<div><div style="font-size:9px;color:#9ca3af;">TP1</div><div style="font-size:13px;font-weight:750;color:#4ade80;">{price_text(row["take_profit_1"])}</div></div>'
-                        f'<div><div style="font-size:9px;color:#9ca3af;">TP2</div><div style="font-size:13px;font-weight:750;color:#4ade80;">{price_text(row["take_profit_2"])}</div></div>'
+                        f'<div><div style="font-size:9px;color:#9ca3af;">STOP GAIN</div><div style="font-size:13px;font-weight:750;color:#4ade80;">{price_text(row["take_profit"])}</div></div>'
                         f'</div><div style="font-size:10px;color:#9ca3af;margin-top:10px;">{row["exchange"]} · {row.get("quote_currency", "—")} · {row.get("setup_type", "—")} · Score {int(row["signal_score"])} · 1H + 5M</div></div>',
                         unsafe_allow_html=True,
                     )
@@ -1573,7 +1485,6 @@ try:
                                 entry=opportunity["entry"],
                                 stop_loss=opportunity["stop_loss"],
                                 take_profit=opportunity["take_profit"],
-                                take_profit_1=opportunity["take_profit_1"],
                                 signal_timestamp=opportunity["candle_timestamp"],
                                 height=360,
                             )
@@ -1648,7 +1559,6 @@ try:
                                     entry=selected_history["entry"],
                                     stop_loss=selected_history["stop_loss"],
                                     take_profit=selected_history["take_profit"],
-                                    take_profit_1=selected_history["take_profit_1"],
                                     signal_timestamp=selected_history["candle_timestamp"],
                                     height=360,
                                 )
@@ -1666,7 +1576,7 @@ try:
         with st.expander(f"Detalhes das {len(errors)} falhas"):
             st.dataframe(pd.DataFrame(errors), use_container_width=True, hide_index=True)
 
-    st.caption("Scanner multi-exchange: Hyperliquid, Binance USD-M, Bybit Linear e OKX; pares perpétuos USDT/USDC. Estratégia flexível com Breakout, Pullback e Momentum em candles fechados. Paper Trading unificado em USDC permanece na Hyperliquid; TP1 parcial, TP2 final, taxas e slippage estimados. Funding histórico ainda não é contabilizado. Nenhuma ordem real é enviada.")
+    st.caption("Scanner multi-exchange: Hyperliquid, Binance USD-M, Bybit Linear e OKX; pares perpétuos USDT/USDC. Estratégia flexível com Breakout, Pullback e Momentum em candles fechados. Paper Trading unificado em USDC na Hyperliquid; uma saída integral por Stop Loss ou Stop Gain único de 8,33%, com taxas e slippage estimados. Funding histórico ainda não é contabilizado. Nenhuma ordem real é enviada.")
 except Exception as exc:
     st.error(f"Falha ao carregar o VEXA: {exc}")
     st.info("Tente atualizar a aplicação. Se o erro persistir, envie a mensagem completa.")
