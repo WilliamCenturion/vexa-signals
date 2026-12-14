@@ -48,10 +48,11 @@ class FlexibleStrategyTests(unittest.TestCase):
         self.assertEqual(CONFIG.min_volume_24h_usd, 2_000_000)
 
     def test_signal_can_be_generated_from_non_hyperliquid_venue(self):
-        # Smooth but directional 1H context.
+        # Rising 1H context with a recent structural low inside the configured
+        # ATR stop-distance limits. The 5M fixture supplies the entry trigger.
         h1 = []
         for i in range(120):
-            close = 100 + i * 0.10
+            close = 100 + i * 0.004
             h1.append({
                 "timestamp": i * 3_600_000,
                 "open": close - 0.04, "high": close + 0.08,
@@ -84,6 +85,10 @@ class FlexibleStrategyTests(unittest.TestCase):
         self.assertEqual(signal["exchange"], "Binance")
         self.assertEqual(signal["margin_currency"], "USDT")
         self.assertIn(signal["setup_type"], {"BREAKOUT", "PULLBACK", "MOMENTUM"})
+        expected_target = signal["preco_entrada"] * (1 + CONFIG.take_profit_pct)
+        self.assertAlmostEqual(signal["take_profit"], expected_target, places=8)
+        self.assertNotIn("take_profit_1", signal)
+        self.assertNotIn("take_profit_2", signal)
 
 
 if __name__ == "__main__":
