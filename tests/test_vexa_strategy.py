@@ -85,10 +85,14 @@ class FlexibleStrategyTests(unittest.TestCase):
         self.assertEqual(signal["exchange"], "Binance")
         self.assertEqual(signal["margin_currency"], "USDT")
         self.assertIn(signal["setup_type"], {"BREAKOUT", "PULLBACK", "MOMENTUM"})
-        expected_target = signal["preco_entrada"] * (1 + CONFIG.take_profit_pct)
-        self.assertAlmostEqual(signal["take_profit"], expected_target, places=8)
-        self.assertNotIn("take_profit_1", signal)
-        self.assertNotIn("take_profit_2", signal)
+        expected_tp1 = signal["preco_entrada"] + CONFIG.take_profit_1_r * (
+            signal["preco_entrada"] - signal["stop_loss"]
+        )
+        expected_tp2 = signal["preco_entrada"] + CONFIG.take_profit_2_r * (
+            signal["preco_entrada"] - signal["stop_loss"]
+        )
+        self.assertAlmostEqual(signal["take_profit_1"], expected_tp1, places=8)
+        self.assertAlmostEqual(signal["take_profit_2"], expected_tp2, places=8)
 
 
 if __name__ == "__main__":
