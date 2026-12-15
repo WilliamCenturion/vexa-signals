@@ -627,7 +627,9 @@ def paper_open_confirmed_signals(confirmed_frame):
         direction = row["signal"]
         entry = signal_entry * (1 + PAPER_SLIPPAGE_RATE if direction == "LONG" else 1 - PAPER_SLIPPAGE_RATE)
         stop = float(row["stop_loss"])
-        target = float(row["take_profit"])
+        # O scanner mantém os alvos originais; o Paper Trading usa um alvo único próprio.
+        target = entry * (1 + STRATEGY_CONFIG.take_profit_pct if direction == "LONG"
+                          else 1 - STRATEGY_CONFIG.take_profit_pct)
         distance = abs(entry - stop)
 
         if not all(np.isfinite(v) and v > 0 for v in (entry, stop, target)) or distance <= 0:
@@ -1277,11 +1279,13 @@ def analyze_market(market):
     if signal_data:
         direction = signal_data["direction"]
         entry, stop = float(signal_data["preco_entrada"]), float(signal_data["stop_loss"])
-        target = float(signal_data["take_profit"])
+        target_1 = float(signal_data["take_profit_1"])
+        target_2 = float(signal_data["take_profit_2"])
+        target = target_2
         score, reason = int(signal_data["score_confluencia"]), signal_data["motivo_sinal"]
         signal, status = direction, "CONFIRMADO"
     else:
-        entry = stop = target = np.nan
+        entry = stop = target = target_1 = target_2 = np.nan
         score, reason = 0, "Sem gatilho válido; consultar diagnóstico dos indicadores."
         signal, status = "AGUARDAR", "SEM SINAL"
     return {
@@ -1290,6 +1294,7 @@ def analyze_market(market):
         "signal_score": score, "score_long": score if signal == "LONG" else 0,
         "score_short": score if signal == "SHORT" else 0,
         "entry": entry, "stop_loss": stop, "take_profit": target,
+        "take_profit_1": target_1, "take_profit_2": target_2,
         "atr": float(signal_data["atr"]) if signal_data else float(last_5m.get("atr", np.nan)),
         "rsi": float(signal_data["rsi"]) if signal_data else float(last_5m.get("rsi", np.nan)),
         "adx": np.nan,
@@ -1297,7 +1302,7 @@ def analyze_market(market):
         "context_4h": "—", "context_1h": trend_1h,
         "context_15m": signal_data["setup_type"] if signal_data else "AGUARDANDO",
         "diagnostic_direction": "—", "diagnostic_checks": reason,
-        "diagnostic_blockers": reason, "risk_reward": f"Alvo {STRATEGY_CONFIG.take_profit_pct*100:.2f}%" if signal_data else "—",
+        "diagnostic_blockers": reason, "risk_reward": "1:1 / 1:2" if signal_data else "—",
         "candle_timestamp": int(signal_data["timestamp"]) if signal_data else int(last_5m["timestamp"]),
         "strategy_reason": reason, "strategy": "FLEXIBLE_MULTI_SETUP",
         "margin_currency": market.get("quote_currency", "USDC"),
@@ -1459,7 +1464,8 @@ try:
                         f'<div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;">'
                         f'<div><div style="font-size:9px;color:#9ca3af;">ENTRADA</div><div style="font-size:13px;font-weight:750;color:#f5c518;">{price_text(row["entry"])}</div></div>'
                         f'<div><div style="font-size:9px;color:#9ca3af;">STOP LOSS</div><div style="font-size:13px;font-weight:750;color:#f87171;">{price_text(row["stop_loss"])}</div></div>'
-                        f'<div><div style="font-size:9px;color:#9ca3af;">STOP GAIN</div><div style="font-size:13px;font-weight:750;color:#4ade80;">{price_text(row["take_profit"])}</div></div>'
+                        f'<div><div style="font-size:9px;color:#9ca3af;">TP1</div><div style="font-size:13px;font-weight:750;color:#7dd3fc;">{price_text(row["take_profit_1"])}</div></div>'
+                        f'<div><div style="font-size:9px;color:#9ca3af;">TP2</div><div style="font-size:13px;font-weight:750;color:#4ade80;">{price_text(row["take_profit_2"])}</div></div>'
                         f'</div><div style="font-size:10px;color:#9ca3af;margin-top:10px;">{row["exchange"]} · {row.get("quote_currency", "—")} · {row.get("setup_type", "—")} · Score {int(row["signal_score"])} · 1H + 5M</div></div>',
                         unsafe_allow_html=True,
                     )
