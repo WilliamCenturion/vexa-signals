@@ -551,6 +551,7 @@ def confirm_opportunity(opportunity_id):
 # VEXA PAPER TRADING — simulação independente, sem ordens reais
 # ============================================================
 PAPER_INITIAL_CAPITAL = 30.0
+PAPER_TAKE_PROFIT_PCT = 0.0833  # alvo único exclusivo do Paper Trading; não altera o motor do Scanner
 PAPER_RISK_PCT = 0.02
 PAPER_MIN_NOTIONAL = 0.0  # sem bloqueio por exposição mínima; o risco dimensiona a posição
 PAPER_MAX_EXPOSURE_PCT = 0.50  # exposição máxima por operação: 50% do patrimônio
@@ -628,8 +629,8 @@ def paper_open_confirmed_signals(confirmed_frame):
         entry = signal_entry * (1 + PAPER_SLIPPAGE_RATE if direction == "LONG" else 1 - PAPER_SLIPPAGE_RATE)
         stop = float(row["stop_loss"])
         # O scanner mantém os alvos originais; o Paper Trading usa um alvo único próprio.
-        target = entry * (1 + STRATEGY_CONFIG.take_profit_pct if direction == "LONG"
-                          else 1 - STRATEGY_CONFIG.take_profit_pct)
+        target = entry * (1 + PAPER_TAKE_PROFIT_PCT if direction == "LONG"
+                          else 1 - PAPER_TAKE_PROFIT_PCT)
         distance = abs(entry - stop)
 
         if not all(np.isfinite(v) and v > 0 for v in (entry, stop, target)) or distance <= 0:
