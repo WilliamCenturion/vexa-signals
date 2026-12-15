@@ -24,7 +24,8 @@ class StrategyConfig:
     max_stop_atr: float = 4.00
     stop_structure_lookback: int = 12
     stop_atr_buffer: float = 0.25
-    take_profit_pct: float = 0.0833
+    take_profit_1_r: float = 0.8
+    take_profit_2_r: float = 1.3
     min_volume_24h_usd: float = 2_000_000
     min_signal_score: int = 48
 
@@ -118,10 +119,9 @@ def generate_signal(symbol: str, candles_1h: pd.DataFrame, candles_5m: pd.DataFr
         return None
     if (direction == "LONG" and stop >= close) or (direction == "SHORT" and stop <= close):
         return None
-    target = close*(1+cfg.take_profit_pct) if direction == "LONG" else close*(1-cfg.take_profit_pct)
-    if min(target, stop, close) <= 0:
-        return None
-    if (direction == "LONG" and target <= close) or (direction == "SHORT" and target >= close):
+    tp1 = close+cfg.take_profit_1_r*risk if direction == "LONG" else close-cfg.take_profit_1_r*risk
+    tp2 = close+cfg.take_profit_2_r*risk if direction == "LONG" else close-cfg.take_profit_2_r*risk
+    if min(tp1, tp2, stop, close) <= 0:
         return None
     trend_score = 25 if (long_trend if direction == "LONG" else short_trend) else 10
     setup_score = {"BREAKOUT": 25, "PULLBACK": 27, "MOMENTUM": 22}[setup]
@@ -134,7 +134,7 @@ def generate_signal(symbol: str, candles_1h: pd.DataFrame, candles_5m: pd.DataFr
     return {
         "timestamp": int(last["timestamp"]), "symbol": symbol, "direction": direction,
         "setup_type": setup, "timeframe": cfg.entry_timeframe, "preco_entrada": close,
-        "stop_loss": stop, "take_profit": target, "atr": atr,
+        "stop_loss": stop, "take_profit_1": tp1, "take_profit_2": tp2, "atr": atr,
         "score_confluencia": score,
         "motivo_sinal": f"{setup}; tendência 1H EMA {cfg.ema_fast}/{cfg.ema_slow}; RVOL {rvol:.2f}x; RSI {rsi:.1f}; risco {risk_atr:.2f} ATR.",
         "rvol": rvol, "rsi": rsi, "volume_24h_usd": float(volume_24h_usd),
